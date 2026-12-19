@@ -69,6 +69,16 @@ Messages on the console (`…-0002`) and control (`…-0004`) characteristics ma
 
 Fragments arrive in order; a receiver drops a message on any gap, and index 0 always starts a new one. The board reassembles control messages up to 4096 bytes and console messages up to 2048, keeps a partial message for 10 s, and answers a malformed control fragment with `{"ok":false,"error":"ble_fragment_invalid"}`. The status characteristic (`…-0003`) is not framed. Implementation and tests: `wlc_ble_frag.{h,cpp}`, `test_ble_fragmentation`.
 
+## Status Line
+
+`WLCINFO?` over USB, the BLE status characteristic (`…-0003`) and `info`'s `status_line` all carry one line of space-separated `key=value` tokens:
+
+```
+fw=dev0003 product=esp32-s3-console version=2026.12.19+dev0003 serial=7c4fad23367c mode=usb_ble sec=high_permanent prov=1 ports=2 mesh=0 pending_confirm=0 log_bytes=0
+```
+
+`prov` is `1` once the board is provisioned and `0` before. A full install erases NVS, which holds the board's authorized keys, SSH host key and settings, so a flasher can read `prov=1` and warn before it does. Readers must ignore keys they do not know; new keys may be added anywhere in the line.
+
 ## Building & Testing
 
 ```bash

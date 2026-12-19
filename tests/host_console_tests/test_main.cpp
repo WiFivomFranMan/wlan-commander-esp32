@@ -391,6 +391,9 @@ void test_rpc_autobaud_and_permissions() {
   pcfg.set("authorized_keys", std::move(keys));
   prov.set("config", std::move(pcfg));
 
+  // prov=0 until provisioned: a flasher reads it before an erasing install.
+  EXPECT_TRUE(rpc.format_status_line(1000).find(" prov=0 ") != std::string::npos);
+
   // Unauthenticated remote BLE cannot provision
   RpcContext ble_unauth{RpcTransport::BleAuth, false, "", false, 1000};
   JsonValue r1;
@@ -435,6 +438,7 @@ void test_rpc_autobaud_and_permissions() {
   EXPECT_TRUE(sl.find("version=" WLC_FW_VERSION_PREFIX "+") != std::string::npos);
   EXPECT_TRUE(sl.find("mode=usb_ble") != std::string::npos);
   EXPECT_TRUE(sl.find("sec=gobag_rescue") != std::string::npos);
+  EXPECT_TRUE(sl.find(" prov=1 ") != std::string::npos);
   EXPECT_TRUE(sl.find("ports=1") != std::string::npos);
   EXPECT_TRUE(sl.find("mesh=2") != std::string::npos);
 

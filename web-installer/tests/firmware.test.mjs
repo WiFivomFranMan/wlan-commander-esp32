@@ -153,7 +153,7 @@ function fakeS3Port({dropLines=0,bootMs=0,silent=false,reply}={}){
  function onLine(line){port.written.push(line);
   if(silent||Date.now()<readyAt)return;
   if(dropped<dropLines){dropped++;return;}
-  if(line==='WLCINFO?')controller.enqueue(enc.encode('fw=dev0002 product=esp32-s3-console version=2026.12.19+dev0002 serial=7c4fad220a64 mode=usb_ble\r\n'));
+  if(line==='WLCINFO?')controller.enqueue(enc.encode('fw=dev0003 product=esp32-s3-console version=2026.12.19+dev0003 serial=7c4fad220a64 mode=usb_ble sec=high_permanent prov=0 ports=2 mesh=0 pending_confirm=0 log_bytes=0\r\n'));
   else if(line.startsWith('WLC_CTL '))controller.enqueue(enc.encode('WLC_CTL_RESP '+JSON.stringify(reply??{ok:true,provisioned:true,serial:'7c4fad220a64',ssh_fingerprint:'SHA256:abc',ssh_host_key:hostKey})+'\r\n'));}
  return port;
 }
@@ -203,7 +203,7 @@ test('S3 provisioner refuses a port another tool on the page already has open',a
 test('S3 status line parser reads the WLCINFO? fields',async()=>{
  const {parseStatusLine}=await import('../scripts/wlc-s3-provision.mjs');
  assert.deepEqual(
-  (({product,serial,version})=>({product,serial,version}))(parseStatusLine('noise\r\nfw=dev0002 product=esp32-s3-console version=2026.12.19+dev0002 serial=7c4fad220a64 mode=usb_ble\r\n')),
-  {product:'esp32-s3-console',serial:'7c4fad220a64',version:'2026.12.19+dev0002'});
+  (({product,serial,version,prov})=>({product,serial,version,prov}))(parseStatusLine('noise\r\nfw=dev0003 product=esp32-s3-console version=2026.12.19+dev0003 serial=7c4fad220a64 mode=usb_ble sec=high_permanent prov=1 ports=2 mesh=0 pending_confirm=0 log_bytes=0\r\n')),
+  {product:'esp32-s3-console',serial:'7c4fad220a64',version:'2026.12.19+dev0003',prov:'1'});
  assert.equal(parseStatusLine('ESP-ROM:esp32s3\r\n'),null);
 });

@@ -46,13 +46,16 @@ std::string ControlRpc::format_status_line(uint64_t now_ms) const {
 
   char buf[384];
   std::snprintf(buf, sizeof(buf),
-                "fw=%s product=%s version=%s serial=%s mode=%s sec=%s ports=%zu mesh=%zu pending_confirm=%u log_bytes=%zu",
+                "fw=%s product=%s version=%s serial=%s mode=%s sec=%s prov=%d ports=%zu mesh=%zu pending_confirm=%u log_bytes=%zu",
                 WLC_FW_GIT,
                 WLC_PRODUCT_NAME,
                 WLC_FW_VERSION,
                 device_serial_hex().c_str(),
                 c.deployment_mode.c_str(),
                 c.security_tier.c_str(),
+                // prov=1: provisioned. A flasher reads it before a full install, which erases
+                // NVS and with it the board's keys, host key and settings.
+                c.provisioned ? 1 : 0,
                 ports,
                 mesh_peers,
                 static_cast<unsigned int>(pending_sec),
