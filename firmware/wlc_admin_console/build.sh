@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+FW_GIT="${WLC_FW_GIT:-$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo 'dev0001')}"
+ARDUINO_CLI="${ARDUINO_CLI:-/opt/homebrew/bin/arduino-cli}"
+
+TARGET="${1:-all}"
+
+build_s3() {
+  local out_dir="${S3_OUT_DIR:-/tmp/wlc-s3-console-build}"
+  local cache_dir="/tmp/wlc-s3-console-cache"
+  mkdir -p "$out_dir" "$cache_dir"
+  echo "==> Building ESP32-S3 N16R8 (WLC_FW_GIT=$FW_GIT) -> $out_dir"
+  "$ARDUINO_CLI" compile \
+    --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
+    --build-property "build.partitions=large_spiffs_16MB" \
+    --build-property "compiler.cpp.extra_flags=-DWLC_FW_GIT=\"${FW_GIT}\"" \
+    --build-path "$cache_dir" \
+    --output-dir "$out_dir" \
+    "$SCRIPT_DIR"
+}
+
+build_c5() {
+  local out_dir="${C5_OUT_DIR:-/tmp/wlc-c5-console-build}"
+  local cache_dir="/tmp/wlc-c5-console-cache"
+  mkdir -p "$out_dir" "$cache_dir"
+  echo "==> Building ESP32-C5 MAX3232 Console (WLC_FW_GIT=$FW_GIT) -> $out_dir"
+  "$ARDUINO_CLI" compile \
+    --fqbn "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,CDCOnBoot=cdc" \
+    --build-property "compiler.cpp.extra_flags=-DWLC_FW_GIT=\"${FW_GIT}\"" \
+    --build-path "$cache_dir" \
+    --output-dir "$out_dir" \
+    "$SCRIPT_DIR"
+}
+
+case "$TARGET" in
+  s3) build_s3 ;;
+  c5) build_c5 ;;
+  all) build_s3 && build_c5 ;;
+  *)
+    echo "Usage: $0 [s3|c5|all]" >&2
+    exit 1
+    ;;
+esac

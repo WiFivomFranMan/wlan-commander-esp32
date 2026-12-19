@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 firmware/wlc_sniffer_airhorn/sdkconfig
 firmware/wlc_sniffer_airhorn/sdkconfig.old
+tests/host_console_tests/wlc_host_tests
