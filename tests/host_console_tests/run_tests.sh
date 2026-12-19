@@ -14,6 +14,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
   -I/opt/homebrew/opt/openssl@3/include \
   "$FW_DIR/wlc_json.cpp" \
   "$FW_DIR/wlc_ble_frag.cpp" \
+  "$FW_DIR/wlc_boot_button.cpp" \
   "$FW_DIR/wlc_crypto_auth.cpp" \
   "$FW_DIR/wlc_flight_recorder.cpp" \
   "$FW_DIR/wlc_config.cpp" \

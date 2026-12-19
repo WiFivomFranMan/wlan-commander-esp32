@@ -5,6 +5,7 @@
  */
 
 #include "wlc_ble_frag.h"
+#include "wlc_boot_button.h"
 #include "wlc_config.h"
 #include "wlc_crypto_auth.h"
 #include "wlc_ctl_rpc.h"
@@ -771,6 +772,61 @@ void test_ble_fragmentation() {
 
 }  // namespace
 
+// BOOT button power-up guard (wlc_boot_button.h). On 2026-12-19 GPIO0 held low by the host's
+// line state wiped all three boards, then wiped them again after every software restart,
+// because the firmware came up with the pin already low and counted it as a fresh 10 s hold.
+void test_boot_button_power_up_guard() {
+  std::cout << "[TEST] BOOT button power-up guard (pin low at boot is never a press)..." << std::endl;
+  using E = BootButton::Event;
+
+  // Held from power-up for a minute: one notice, never a wipe, never a short press.
+  {
+    BootButton b;
+    EXPECT_TRUE(b.update(true, 1000) == E::HeldAtPowerUp);
+    int wipes = 0, shorts = 0, warnings = 0;
+    for (uint64_t t = 1010; t <= 61000; t += 10) {
+      E e = b.update(true, t);
+      wipes += e == E::Wipe; shorts += e == E::ShortPress; warnings += e == E::WipeWarning;
+    }
+    EXPECT_EQ(wipes, 0);
+    EXPECT_EQ(warnings, 0);
+    // Released, then glitching low before it is armed: still nothing.
+    EXPECT_TRUE(b.update(false, 61010) == E::None);
+    EXPECT_TRUE(b.update(true, 61100) == E::None);
+    EXPECT_TRUE(b.update(false, 61150) == E::None);
+    EXPECT_EQ(shorts, 0);
+    EXPECT_TRUE(!b.armed());
+    // Released for the full arming time: armed, and announced once.
+    EXPECT_TRUE(b.update(false, 61150 + BootButton::kArmReleasedMs) == E::Armed);
+    EXPECT_TRUE(b.armed());
+    EXPECT_TRUE(b.update(false, 61400) == E::None);
+    // After arming a real 10 s hold still wipes, exactly once.
+    EXPECT_TRUE(b.update(true, 70000) == E::None);
+    EXPECT_TRUE(b.update(true, 73000) == E::WipeWarning);
+    EXPECT_TRUE(b.update(true, 80000) == E::Wipe);
+    EXPECT_TRUE(b.update(true, 80010) == E::None);
+  }
+
+  // Normal boot: released at power-up, arms silently, and both presses behave as before.
+  {
+    BootButton b;
+    EXPECT_TRUE(b.update(false, 500) == E::None);
+    EXPECT_TRUE(b.update(true, 600) == E::None);   // pressed before arming: ignored
+    EXPECT_TRUE(b.update(false, 650) == E::None);
+    EXPECT_TRUE(!b.armed());
+    EXPECT_TRUE(b.update(false, 650 + BootButton::kArmReleasedMs) == E::None);  // silent arm
+    EXPECT_TRUE(b.armed());
+    EXPECT_TRUE(b.update(true, 2000) == E::None);
+    EXPECT_TRUE(b.update(false, 2100) == E::ShortPress);
+    EXPECT_TRUE(b.update(true, 3000) == E::None);
+    EXPECT_TRUE(b.update(false, 3020) == E::None);  // 20 ms bounce is not a press
+    EXPECT_TRUE(b.update(true, 4000) == E::None);
+    EXPECT_TRUE(b.update(false, 7000) == E::None);  // 3 s: too long for a tap, too short to wipe
+    EXPECT_TRUE(b.update(true, 9000) == E::None);
+    EXPECT_TRUE(b.update(true, 19000) == E::Wipe);
+  }
+}
+
 // The web wizard's provisioning payloads, generated from the real buildProvisionPayload by
 // web-installer/tests/provision-contract.test.mjs. Every case must provision a fresh board and
 // leave the config its `expect` describes. Before this, each side had its own tests and the
@@ -845,6 +901,7 @@ int main() {
   test_commit_confirm_and_wipe();
   test_rpc_autobaud_and_permissions();
   test_provision_contract();
+  test_boot_button_power_up_guard();
   test_real_openssh_integration();
 
   std::cout << "\nSummary: " << g_pass << " assertions passed, " << g_fail << " failed." << std::endl;

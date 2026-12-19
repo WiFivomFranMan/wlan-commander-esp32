@@ -8,6 +8,7 @@
 #include <nvs_flash.h>
 #include <esp_system.h>
 
+#include "wlc_boot_button.h"
 #include "wlc_config.h"
 #include "wlc_crypto_auth.h"
 #include "wlc_ctl_rpc.h"
@@ -36,9 +37,8 @@ WirelessSubsystem g_wireless;
 EspUartBackend* g_uart1 = nullptr;
 EspUartBackend* g_uart2 = nullptr;
 
-// Physical BOOT button tracking
-bool g_btn_down = false;
-uint64_t g_btn_down_ms = 0;
+// Physical BOOT button (power-up guarded; see wlc_boot_button.h)
+BootButton g_boot_btn;
 uint64_t g_boot_window_until_ms = 0;
 uint64_t g_pending_reboot_at_ms = 0;
 uint64_t g_last_usb_status_ms = 0;
@@ -134,13 +134,16 @@ void init_hardware_uarts() {
 }
 
 void poll_boot_button(uint64_t now_ms) {
-  bool pressed = (digitalRead(WLC_BOOT_BTN_GPIO) == LOW);
-  if (pressed && !g_btn_down) {
-    g_btn_down = true;
-    g_btn_down_ms = now_ms;
-  } else if (pressed && g_btn_down) {
-    uint64_t held_ms = now_ms - g_btn_down_ms;
-    if (held_ms >= 10000ULL) {
+  const bool pressed = (digitalRead(WLC_BOOT_BTN_GPIO) == LOW);
+  switch (g_boot_btn.update(pressed, now_ms)) {
+    case BootButton::Event::HeldAtPowerUp:
+      // Not a press: the pin was already low when the firmware started (see wlc_boot_button.h).
+      Serial.println("WLC_BOOT_HELD_AT_POWERUP button disarmed until released");
+      break;
+    case BootButton::Event::Armed:
+      Serial.println("WLC_BOOT_ARMED");
+      break;
+    case BootButton::Event::Wipe:
       // Anti-Theft 10s BOOT physical factory wipe: shred NVS keys/secrets AND LittleFS flight log!
       neopixelWrite(WLC_RGB_LED_GPIO, 120, 0, 0);
       g_ssh.stop();
@@ -148,19 +151,20 @@ void poll_boot_button(uint64_t now_ms) {
       Serial.println("WLC_WIPE_COMPLETE");
       delay(400);
       ESP.restart();
-    } else if (held_ms >= 3000ULL) {
+      break;
+    case BootButton::Event::WipeWarning: {
       // Visual warning feedback as wipe countdown approaches 10s
       bool pulse = ((now_ms / 150) % 2) == 0;
       neopixelWrite(WLC_RGB_LED_GPIO, pulse ? 90 : 10, 0, 0);
+      break;
     }
-  } else if (!pressed && g_btn_down) {
-    uint64_t held_ms = now_ms - g_btn_down_ms;
-    g_btn_down = false;
-    if (held_ms >= 40 && held_ms < 2500) {
+    case BootButton::Event::ShortPress:
       // Short press opens 60s physical USB provisioning window
       g_boot_window_until_ms = now_ms + 60000ULL;
       g_wireless.trigger_identify(1500);
-    }
+      break;
+    case BootButton::Event::None:
+      break;
   }
 }
 
