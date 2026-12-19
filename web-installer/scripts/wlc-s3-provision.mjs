@@ -281,53 +281,14 @@ export function buildProvisionPayload(config) {
     throw new Error(`Unsupported default baud rate: ${config?.default_baud}`);
   }
 
+  // The payload is a patch for the firmware's ConfigStore (wlc_config.cpp), in its own
+  // field names, carrying each setting only where it applies. An empty string is not "unset"
+  // to the firmware: `admin_password: ""` is a password shorter than 8 characters and fails
+  // provisioning. The wizard used its own names (wifi_ssid, mesh_key, smarthands_pin) and
+  // sent every field always, so only USB+BLE could ever provision, and not in high-security
+  // mode (found on hardware 2026-12-19). provision-contract.json, read by the firmware host
+  // tests, pins these exact payloads.
   const isStrict = security_tier === 'high_permanent';
-  let admin_password = '';
-  let smarthands_pin = '';
-  let web_console_enabled = false;
-
-  if (!isStrict) {
-    admin_password = String(config?.admin_password ?? '');
-    assertNoControlChars(admin_password, 'Admin password');
-    smarthands_pin = String(config?.smarthands_pin ?? '').trim();
-    if (smarthands_pin && !/^\d{4,8}$/.test(smarthands_pin)) {
-      throw new Error('Smart-Hands PIN must be 4 to 8 digits when provided.');
-    }
-    web_console_enabled = Boolean(config?.web_console_enabled);
-  }
-
-  let wifi_ssid = '';
-  let wifi_password = '';
-  let mesh_id = '';
-  let mesh_key = '';
-
-  if (deployment_mode === 'hotspot' || deployment_mode === 'lan_oob' || deployment_mode === 'mesh') {
-    wifi_ssid = String(config?.wifi_ssid ?? '').trim();
-    wifi_password = String(config?.wifi_password ?? '');
-    assertNoControlChars(wifi_ssid, 'Wi-Fi SSID');
-    assertNoControlChars(wifi_password, 'Wi-Fi password');
-    if (deployment_mode !== 'mesh') {
-      if (!wifi_ssid || new TextEncoder().encode(wifi_ssid).length > 32) {
-        throw new Error('Wi-Fi SSID must be 1 to 32 UTF-8 bytes for Hotspot and LAN OOB modes.');
-      }
-      if (wifi_password && (wifi_password.length < 8 || wifi_password.length > 63)) {
-        throw new Error('Wi-Fi password must be 8 to 63 characters.');
-      }
-    }
-  }
-
-  if (deployment_mode === 'mesh') {
-    mesh_id = String(config?.mesh_id ?? '').trim();
-    assertNoControlChars(mesh_id, 'Mesh ID');
-    if (!mesh_id || mesh_id.length > 32) {
-      throw new Error('Mesh ID must be 1 to 32 characters.');
-    }
-    mesh_key = String(config?.mesh_key ?? '').trim().toLowerCase();
-    if (!MESH_KEY_RE.test(mesh_key)) {
-      throw new Error('Mesh key must be a 64-character lowercase hex string (256-bit).');
-    }
-  }
-
   const payload = {
     cmd: 'provision',
     hostname,
@@ -335,25 +296,82 @@ export function buildProvisionPayload(config) {
     usb_role,
     security_tier,
     authorized_keys,
-    admin_password,
-    smarthands_pin,
-    web_console_enabled,
-    wifi_ssid,
-    wifi_password,
-    mesh_id,
-    mesh_key,
-    default_baud,
+    ports: {
+      '/dev/ttyS1': { baud: default_baud },
+      '/dev/ttyS2': { baud: default_baud },
+    },
   };
 
+  if (!isStrict) {
+    const admin_password = String(config?.admin_password ?? '');
+    assertNoControlChars(admin_password, 'Admin password');
+    if (admin_password) {
+      if (admin_password.length < 8 || admin_password.length > 128) {
+        throw new Error('Admin password must be 8 to 128 characters.');
+      }
+      payload.admin_password = admin_password;
+    }
+    const smarthands_pin = String(config?.smarthands_pin ?? '').trim();
+    if (smarthands_pin) {
+      if (!/^\d{6,8}$/.test(smarthands_pin)) {
+        throw new Error('Smart-Hands PIN must be 6 to 8 digits when provided.');
+      }
+      payload.smarthands_enabled = true;
+      payload.smarthands_password = smarthands_pin;
+    }
+    payload.web_console_enabled = Boolean(config?.web_console_enabled);
+  }
+
+  const wifi_ssid = String(config?.wifi_ssid ?? '').trim();
+  const wifi_password = String(config?.wifi_password ?? '');
+  assertNoControlChars(wifi_ssid, 'Wi-Fi SSID');
+  assertNoControlChars(wifi_password, 'Wi-Fi password');
+  const ssidOk = wifi_ssid && new TextEncoder().encode(wifi_ssid).length <= 32;
+
+  if (deployment_mode === 'hotspot') {
+    if (!ssidOk) throw new Error('Hotspot SSID must be 1 to 32 UTF-8 bytes.');
+    if (wifi_password.length < 12 || wifi_password.length > 63) {
+      throw new Error('Hotspot passphrase must be 12 to 63 characters.');
+    }
+    payload.ap_ssid = wifi_ssid;
+    payload.ap_psk = wifi_password;
+  }
+
   if (deployment_mode === 'lan_oob') {
+    if (!ssidOk) throw new Error('LAN Wi-Fi SSID must be 1 to 32 UTF-8 bytes.');
+    payload.sta_ssid = wifi_ssid;
     const eap_identity = String(config?.eap_identity ?? '').trim();
     const eap_password = String(config?.eap_password ?? '');
     assertNoControlChars(eap_identity, '802.1X EAP identity');
     assertNoControlChars(eap_password, '802.1X EAP password');
     if (eap_identity) {
+      if (!eap_password) throw new Error('802.1X needs a password with the identity.');
+      payload.eap_method = 'peap';
       payload.eap_identity = eap_identity;
+      payload.eap_username = eap_identity;
       payload.eap_password = eap_password;
+    } else if (wifi_password) {
+      if (wifi_password.length < 8 || wifi_password.length > 63) {
+        throw new Error('LAN Wi-Fi passphrase must be 8 to 63 characters.');
+      }
+      payload.sta_psk = wifi_password;
     }
+  }
+
+  if (deployment_mode === 'mesh') {
+    // mesh_id names the 3-pack in the exported bundle; the firmware has no field for it.
+    const mesh_id = String(config?.mesh_id ?? '').trim();
+    assertNoControlChars(mesh_id, 'Mesh ID');
+    if (!mesh_id || mesh_id.length > 32) {
+      throw new Error('Mesh ID must be 1 to 32 characters.');
+    }
+    const mesh_key = String(config?.mesh_key ?? '').trim().toLowerCase();
+    if (!MESH_KEY_RE.test(mesh_key)) {
+      throw new Error('Mesh key must be a 64-character lowercase hex string (256-bit).');
+    }
+    payload.mesh_key_hex = mesh_key;
+    // Node 1 of the 3-pack is the gateway; the firmware defaults to gateway if omitted.
+    payload.mesh_role = config?.mesh_role === 'node' ? 'node' : 'gateway';
   }
 
   return payload;
@@ -393,59 +411,128 @@ export function parseProvisionResponse(raw) {
   return null;
 }
 
+// Parses the board's `WLCINFO?` status line (`fw=… product=… version=… serial=…`).
+export function parseStatusLine(raw) {
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    if (!line.includes('product=') || !line.includes('serial=')) continue;
+    const fields = {};
+    for (const tok of line.trim().split(/\s+/)) {
+      const eq = tok.indexOf('=');
+      if (eq > 0) fields[tok.slice(0, eq)] = tok.slice(eq + 1);
+    }
+    if (fields.product && fields.serial) return fields;
+  }
+  return null;
+}
+
+// What the port said, for an error message: a reboot, nothing, or the last printable text.
+function describeReceived(raw) {
+  if (raw.includes('ESP-ROM')) return ' (it was rebooting while we waited)';
+  const printable = raw.replace(/[^\x20-\x7e]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!printable) return ' (nothing was received)';
+  return ` (last received: "${printable.slice(-120)}")`;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Opens the port, waits until the board answers `WLCINFO?`, sends the provisioning line and
+// waits for its `WLC_CTL_RESP`. Always closes a port it opened, whatever happens.
+//
+// The readiness probe exists because a line written before the board's loop is reading is
+// simply lost: the board may still be booting from the installer's reset, or from a reset
+// the port's control lines cause on open. Without it the wizard wrote once, straight after
+// opening, and reported a bare timeout (seen on hardware 2026-12-19). A port this page
+// already has open (the installer dialog keeps it) is refused rather than shared, since its
+// reader belongs to the other tool.
 export async function provisionOverSerial(port, payload, options = {}) {
-  if (!port || !port.readable || !port.writable) {
-    if (!port?.open) throw new Error('No openable WebSerial port selected.');
-    const deadline = Date.now() + (options.openTimeoutMs ?? 6000);
-    let lastErr;
-    while (Date.now() < deadline) {
-      if (port.readable && port.writable) break;
-      try {
-        await port.open({ baudRate: options.baudRate ?? 115200, bufferSize: 8192 });
-        break;
-      } catch (err) {
-        lastErr = err;
-        await new Promise((r) => setTimeout(r, 250));
+  if (!port?.open) throw new Error('No openable WebSerial port selected.');
+  if (port.readable || port.writable) {
+    throw new Error('That serial port is already open in this page, most likely by the installer dialog. Close the dialog (or reload the page) and try again.');
+  }
+  const openBy = Date.now() + (options.openTimeoutMs ?? 6000);
+  for (;;) {
+    try {
+      await port.open({ baudRate: options.baudRate ?? 115200, bufferSize: 8192 });
+      break;
+    } catch (err) {
+      if (Date.now() >= openBy) throw new Error(`Could not open the serial port: ${err?.message || err}. Close any other program using it and try again.`);
+      await sleep(250);
+    }
+  }
+  try {
+    return await provisionOnOpenPort(port, payload, options);
+  } finally {
+    await port.close().catch(() => {});
+  }
+}
+
+async function provisionOnOpenPort(port, payload, options) {
+  const probeIntervalMs = options.probeIntervalMs ?? 700;
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const reader = port.readable.getReader();
+  let raw = '';
+  let readerDone = false;
+  const pump = (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        raw += decoder.decode(value, { stream: true });
+        if (raw.length > 65536) raw = raw.slice(-32768);
+      }
+    } catch {
+      // Cancelled when we finish, or the device went away; readerDone says which matters.
+    } finally {
+      readerDone = true;
+    }
+  })();
+  const write = async (text) => {
+    const writer = port.writable.getWriter();
+    try {
+      await writer.write(encoder.encode(text));
+    } finally {
+      writer.releaseLock();
+    }
+  };
+
+  try {
+    // 1. Wait for the board to answer.
+    const readyBy = Date.now() + (options.readyTimeoutMs ?? 10000);
+    const probeStart = raw.length;
+    let status = null;
+    while (!status && !readerDone && Date.now() < readyBy) {
+      await write('\nWLCINFO?\n');
+      const nextProbe = Date.now() + probeIntervalMs;
+      while (!status && !readerDone && Date.now() < nextProbe) {
+        status = parseStatusLine(raw.slice(probeStart));
+        if (!status) await sleep(25);
       }
     }
-    if (!port.readable || !port.writable) {
-      throw lastErr || new Error('Timed out opening WebSerial port at 115200 baud.');
+    if (!status) {
+      throw new Error(`The board did not answer on this port${describeReceived(raw.slice(probeStart))}. Check that you picked the board's COM (USB-serial) port, press RST, and try again.`);
     }
-  }
+    if (status.product !== 'esp32-s3-console') {
+      throw new Error(`This port is a ${status.product} board, not an ESP32-S3 Admin & Console.`);
+    }
 
-  const line = `\nWLC_CTL ${JSON.stringify(payload)}\n`;
-  const writer = port.writable.getWriter();
-  try {
-    await writer.write(new TextEncoder().encode(line));
-  } finally {
-    writer.releaseLock();
-  }
-
-  const reader = port.readable.getReader();
-  const decoder = new TextDecoder();
-  const timeoutMs = options.responseTimeoutMs ?? 6000;
-  let raw = '';
-  const timer = setTimeout(() => {
-    reader.cancel().catch(() => {});
-  }, timeoutMs);
-
-  try {
-    while (raw.length < 32768) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      raw += decoder.decode(value, { stream: true });
-      const parsed = parseProvisionResponse(raw);
+    // 2. Provision.
+    const sentAt = raw.length;
+    await write(`\nWLC_CTL ${JSON.stringify(payload)}\n`);
+    const doneBy = Date.now() + (options.responseTimeoutMs ?? 8000);
+    while (!readerDone && Date.now() < doneBy) {
+      const parsed = parseProvisionResponse(raw.slice(sentAt)); // throws on a rejection
       if (parsed) return parsed;
+      await sleep(25);
     }
+    const parsed = parseProvisionResponse(raw.slice(sentAt));
+    if (parsed) return parsed;
+    throw new Error(`Timed out waiting for WLC_CTL JSON confirmation from the ESP32-S3${describeReceived(raw.slice(sentAt))}.`);
   } finally {
-    clearTimeout(timer);
     await reader.cancel().catch(() => {});
+    await pump;
     reader.releaseLock();
   }
-
-  const finalParsed = parseProvisionResponse(raw);
-  if (finalParsed) return finalParsed;
-  throw new Error('Timed out waiting for WLC_CTL JSON confirmation from the ESP32-S3.');
 }
 
 export function createConsoleBundle(nodes, now = new Date()) {

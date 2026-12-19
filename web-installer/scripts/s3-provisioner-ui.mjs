@@ -217,6 +217,7 @@ export function initS3Provisioner(root = document.querySelector('#wlc-s3-provisi
         eap_password: el.eapPassword?.value || '',
         mesh_id: el.meshId?.value || '',
         mesh_key: el.meshKey?.value || '',
+        mesh_role: meshNodeIndex > 1 ? 'node' : 'gateway',
         default_baud: Number(el.defaultBaud?.value || 9600),
       });
     } catch (err) {
@@ -233,9 +234,9 @@ export function initS3Provisioner(root = document.querySelector('#wlc-s3-provisi
     try {
       setStatus('Select the flashed ESP32-S3 serial port...');
       const port = await navigator.serial.requestPort();
-      setStatus(`Sending WLC_CTL provisioning payload to ${payload.hostname}...`);
+      setStatus(`Waiting for the board to answer, then provisioning ${payload.hostname}...`);
+      // provisionOverSerial opens and always closes the port itself.
       const resp = await provisionOverSerial(port, payload);
-      await port.close().catch(() => {});
 
       const nodeRecord = {
         serial: resp.serial,
@@ -245,8 +246,10 @@ export function initS3Provisioner(root = document.querySelector('#wlc-s3-provisi
         security_tier: payload.security_tier,
         ssh_host_key: resp.ssh_host_key,
         ssh_fingerprint: resp.ssh_fingerprint,
-        default_baud: payload.default_baud,
-        ...(payload.mesh_id ? { mesh_id: payload.mesh_id } : {}),
+        default_baud: payload.ports['/dev/ttyS1'].baud,
+        ...(payload.deployment_mode === 'mesh'
+          ? { mesh_id: String(el.meshId?.value || '').trim(), mesh_role: payload.mesh_role }
+          : {}),
         provisioned_at: new Date().toISOString(),
       };
       const existingIdx = provisionedNodes.findIndex((n) => n.serial === nodeRecord.serial);

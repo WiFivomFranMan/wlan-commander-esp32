@@ -8,6 +8,7 @@ BIN="$SCRIPT_DIR/wlc_host_tests"
 clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
   -DWLC_HOST_TEST=1 \
   -DWLC_FW_GIT='"hosttest"' \
+  -DWLC_CONTRACT_PATH="\"$SCRIPT_DIR/../contract/provision-contract.json\"" \
   -I"$FW_DIR" \
   -I/opt/homebrew/opt/libsodium/include \
   -I/opt/homebrew/opt/openssl@3/include \

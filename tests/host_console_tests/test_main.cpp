@@ -771,11 +771,80 @@ void test_ble_fragmentation() {
 
 }  // namespace
 
+// The web wizard's provisioning payloads, generated from the real buildProvisionPayload by
+// web-installer/tests/provision-contract.test.mjs. Every case must provision a fresh board and
+// leave the config its `expect` describes. Before this, each side had its own tests and the
+// wizard's field names (wifi_ssid, mesh_key, smarthands_pin, admin_password:"") went unread or
+// rejected on hardware while both suites passed.
+static bool json_subset(const JsonValue& want, const JsonValue& got, const std::string& path, std::string& why) {
+  if (want.is_object()) {
+    if (!got.is_object()) { why = path + " is not an object"; return false; }
+    for (const auto& kv : want.obj_val) {
+      const JsonValue* g = got.get(kv.first);
+      if (!g) { why = path + "." + kv.first + " missing"; return false; }
+      if (!json_subset(kv.second, *g, path + "." + kv.first, why)) return false;
+    }
+    return true;
+  }
+  if (want.dump() != got.dump()) {
+    why = path + ": want " + want.dump() + ", got " + got.dump();
+    return false;
+  }
+  return true;
+}
+
+void test_provision_contract() {
+  std::cout << "[TEST] Web wizard provisioning contract (every mode provisions a fresh board)..." << std::endl;
+  std::ifstream in(WLC_CONTRACT_PATH);
+  EXPECT_TRUE(in.good());
+  std::stringstream ss;
+  ss << in.rdbuf();
+  JsonValue doc;
+  EXPECT_TRUE(JsonValue::parse(ss.str(), doc));
+  const JsonValue* cases = doc.get("cases");
+  EXPECT_TRUE(cases && cases->is_array() && cases->arr_val.size() >= 8);
+  if (!cases) return;
+  for (const auto& c : cases->arr_val) {
+    const std::string name = c.get_string("name");
+    const JsonValue* payload = c.get("payload");
+    const JsonValue* expect = c.get("expect");
+    EXPECT_TRUE(payload && expect);
+    if (!payload || !expect) continue;
+    MemoryKvBackend kv;
+    MemoryLogStorage log_store;
+    FlightRecorder flight(&log_store, 4096, 8192);
+    ConfigStore cfg(&kv, &flight);
+    EXPECT_TRUE(cfg.load(1000));
+    std::string err;
+    const bool ok = cfg.provision(*payload, err);
+    if (!ok) std::cerr << "  contract case \"" << name << "\" rejected: " << err << std::endl;
+    EXPECT_TRUE(ok);
+    if (!ok) continue;
+    EXPECT_TRUE(cfg.is_provisioned());
+    JsonValue applied = cfg.active().to_json(true);
+    std::string why;
+    // Every payload field that to_json reports must have been applied as sent.
+    for (const char* f : {"hostname", "deployment_mode", "usb_role", "security_tier", "authorized_keys"}) {
+      if (const JsonValue* v = payload->get(f)) {
+        JsonValue one = JsonValue::make_object();
+        one.set(f, *v);
+        const bool same = json_subset(one, applied, "config", why);
+        if (!same) std::cerr << "  contract case \"" << name << "\": " << why << std::endl;
+        EXPECT_TRUE(same);
+      }
+    }
+    const bool matches = json_subset(*expect, applied, "config", why);
+    if (!matches) std::cerr << "  contract case \"" << name << "\": " << why << std::endl;
+    EXPECT_TRUE(matches);
+  }
+}
+
 int main() {
   test_crypto_and_ble_handshake();
   test_ble_fragmentation();
   test_commit_confirm_and_wipe();
   test_rpc_autobaud_and_permissions();
+  test_provision_contract();
   test_real_openssh_integration();
 
   std::cout << "\nSummary: " << g_pass << " assertions passed, " << g_fail << " failed." << std::endl;

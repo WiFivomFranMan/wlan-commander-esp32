@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "scripts": {
     "build:flasher": "node scripts/build-flasher.mjs",
-    "test:firmware": "node --test tests/firmware.test.mjs"
+    "test:firmware": "node --test tests/firmware.test.mjs tests/provision-contract.test.mjs"
   },
   "dependencies": {
     "esp-web-tools": "10.4.0",
