@@ -25,4 +25,10 @@ if(NOT WLC_SOURCE_REVISION)
     set(WLC_SOURCE_REVISION "source-archive")
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# Arduino's asserts compile the build machine's folders into the image. A published image must not
+# name them. The replacement is as long as the original, so nothing else in the image moves.
+string(LENGTH "${WLC_DEPS_DIR}" deps_length)
+math(EXPR deps_padding "${deps_length} - 4")
+string(REPEAT "_" ${deps_padding} deps_padding)
+idf_build_set_property(COMPILE_OPTIONS "-fmacro-prefix-map=${WLC_DEPS_DIR}=/src${deps_padding}" APPEND)
 project(wlc_sniffer_sdr)

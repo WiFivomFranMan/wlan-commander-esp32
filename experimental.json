@@ -3,7 +3,7 @@
   "chip": "esp32c5",
   "firmware": "wlan-commander-c5",
   "experimental": true,
-  "app_sha256": "b416dbe5842aff551781316c5c5c2a427e1a0606ca0aa8f3217baf745c09855a",
+  "app_sha256": "869af440b4c5884501ac49b394420f0975d224d59312a8cdad7bfb4c891fcd72",
   "generator_lease_protocol": 2,
   "rf_approval_protocol": 1,
   "max_rf_session_ms": 900000,
@@ -15,7 +15,7 @@
       "offset": 8192,
       "file": "bootloader.bin",
       "bytes": 22080,
-      "sha256": "d0c76eec80fc2142297e34fd3943aaa9e165cea812d11b6a34bd487b097663f3"
+      "sha256": "c94d61c10bb626805949d936519dc761e30770c1ff2fe26db8d600a4ba14b3ff"
     },
     {
       "offset": 32768,
@@ -32,8 +32,8 @@
     {
       "offset": 65536,
       "file": "wlc_sniffer_sdr.bin",
-      "bytes": 1261072,
-      "sha256": "b416dbe5842aff551781316c5c5c2a427e1a0606ca0aa8f3217baf745c09855a"
+      "bytes": 1261120,
+      "sha256": "869af440b4c5884501ac49b394420f0975d224d59312a8cdad7bfb4c891fcd72"
     }
   ],
   "dependency_commits": {
@@ -45,66 +45,69 @@
   },
   "source_license": "GPL-3.0-or-later",
   "automatic_flashing": false,
-  "hardware_qualification": "Build/static/source checks passed. November 27: one 8 MB screenless board passed exact-region flash/readback and basic BLE scan/Stop on channels 6 and 36 with Android 16 / Pixel 6 Pro / app 170. Full hardware qualification remains pending.",
+  "hardware_qualification": "Build, static and source checks passed. December 23: one 8 MB screenless board (chip revision 1.0) passed exact-region flash with the digest of all four regions verified after writing, 10 of 10 entries to download mode over USB, complete USB spectrum sweeps on 2.4 and 5 GHz, four rounds of USB spectrum followed by Wi-Fi capture over Bluetooth, and five minutes of continuous Wi-Fi capture over Bluetooth. A computer controlled the board. No phone or app was used, and nothing was transmitted with the RF tools. Full hardware qualification remains pending.",
   "downloads": {
     "image": {
       "file": "c5-all-in-one-image.zip",
-      "bytes": 838888,
-      "sha256": "c66b9d13bb9d423c8e266b5442ad9a9073b6b45f4d25eda6050e78a061d8de3e",
-      "url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/c5-all-in-one-image.zip",
-      "checksum_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/c5-all-in-one-image.zip.sha256",
-      "sig_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/c5-all-in-one-image.zip.sig"
+      "bytes": 839082,
+      "sha256": "eaa2f4a28f157700759543cb47ec7cbfbb00dec3729dae42dc0415a8a9790572",
+      "url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/c5-all-in-one-image.zip",
+      "checksum_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/c5-all-in-one-image.zip.sha256",
+      "sig_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/c5-all-in-one-image.zip.sig"
     },
     "source": {
       "file": "c5-all-in-one-source.tar.xz",
-      "bytes": 104198768,
-      "sha256": "f32126e8c443aecac0d0b5aa41ee44830941e025e8f962643d0eea624995afa2",
-      "url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/c5-all-in-one-source.tar.xz",
-      "checksum_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/c5-all-in-one-source.tar.xz.sha256",
-      "sig_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/c5-all-in-one-source.tar.xz.sig"
+      "bytes": 103387348,
+      "sha256": "40745185c9e2f0e683104ba2d0c5955cb93094e75c29020eda78472f2eab9fa5",
+      "url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/c5-all-in-one-source.tar.xz",
+      "checksum_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/c5-all-in-one-source.tar.xz.sha256",
+      "sig_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/c5-all-in-one-source.tar.xz.sig"
     }
   },
-  "local_build_date": "2026-11-26",
+  "local_build_date": "2026-12-23",
   "passpoint_scope_protocol": 1,
   "passpoint_default": "hs20_only",
-  "version": "2026.11.26",
-  "release_tag": "c5-all-in-one-2026.11.26",
+  "version": "2026.12.23",
+  "release_tag": "c5-all-in-one-2026.12.23",
   "channel": "experimental",
-  "built": "2026-11-26",
-  "published": "2026-11-26",
+  "built": "2026-12-23",
+  "published": "2026-12-23",
   "automatic_update": false,
-  "notes_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/c5-all-in-one-2026.11.26",
+  "notes_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/c5-all-in-one-2026.12.23",
   "qualified_physical_boards": 0,
   "limitations": [
-    "Only ESP32-C5 on 8 MB screenless hardware. One exact-image basic BLE scan/Stop observation; full hardware qualification remains pending.",
+    "Only ESP32-C5 on 8 MB screenless hardware. One board checked without a phone; full hardware qualification remains pending.",
     "2.4 and 5 GHz only; spectrum levels are relative and uncalibrated.",
     "Static SRAM margin is 424 bytes in this build. Experimental release; no stable OTA promotion.",
-    "RF requires device approval and per-session shielding acknowledgement. No new RF transmission qualification in this release."
+    "RF requires device approval and per-session shielding acknowledgement. No new RF transmission qualification in this release.",
+    "No Zigbee or Thread listening; that is in the stable sniffer only."
   ],
   "application": {
     "file": "wlc_sniffer_sdr.bin",
-    "bytes": 1261072,
-    "sha256": "b416dbe5842aff551781316c5c5c2a427e1a0606ca0aa8f3217baf745c09855a",
-    "url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/wlc_sniffer_sdr.bin",
-    "checksum_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/wlc_sniffer_sdr.bin.sha256",
-    "sig_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/wlc_sniffer_sdr.bin.sig"
+    "bytes": 1261120,
+    "sha256": "869af440b4c5884501ac49b394420f0975d224d59312a8cdad7bfb4c891fcd72",
+    "url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/wlc_sniffer_sdr.bin",
+    "checksum_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/wlc_sniffer_sdr.bin.sha256",
+    "sig_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/wlc_sniffer_sdr.bin.sig"
   },
   "release_signature": {
     "algorithm": "RSA-SHA256",
-    "public_key_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.11.26/01-release-2026.pub",
+    "public_key_url": "https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/download/c5-all-in-one-2026.12.23/01-release-2026.pub",
     "firmware_enforces_signature": false
   },
   "name": "WLAN Commander C5 All-in-One",
-  "build_date": "2026-11-26",
+  "build_date": "2026-12-23",
   "required_flash_bytes": 8388608,
   "hardware_observations": {
-    "date": "2026-11-27",
+    "date": "2026-12-23",
     "physical_boards": 1,
-    "controller": "Pixel 6 Pro / Android 16 / WLAN Commander 1.1.1 (170)",
+    "controller": "USB test script and a Bluetooth LE test program on a Mac. No phone or app",
     "scope": [
-      "exact published four-region flash and independent readback",
-      "BLE AP/client reception on channels 6 and 36",
-      "Stop confirmed independently over USB"
+      "exact published four-region flash, digest of every region verified after writing",
+      "download mode entered over USB in 10 of 10 tries without BOOT or RESET",
+      "USB spectrum at 80 MS/s: about 313 spectra per second on 2.4 GHz and 318 on 5 GHz with 256 bins, 166 and 176 with 512 bins; all 12 sweeps complete",
+      "USB spectrum followed by Wi-Fi capture over Bluetooth, 4 of 4 rounds",
+      "5 minutes of continuous Wi-Fi capture over Bluetooth on 2.4 and 5 GHz: about 28,300 frames captured, no gap over 1 second, 183 frames (0.6 percent) dropped by a full queue"
     ],
     "full_qualification": false
   }

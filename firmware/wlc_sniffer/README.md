@@ -100,10 +100,107 @@ command set was unknowable without the firmware, and recorded that as a property
 Reasonable, and wrong — the command set had been designed and hardware-proven two days earlier.
 The app then modelled the board as un-steerable for two days on the strength of it.
 
+## Listening to Zigbee and Thread (IEEE 802.15.4)
+
+Off until an app sends `0x0B 1`. The board then listens on channels 11 to 26 and forwards every frame
+whose checksum passed. The mode is `wlc_ieee802154.h` plus the `WLC_HAS_154` blocks in the sketch.
+Bench-tested on one 8 MB board (chip revision 1.0): it heard Zigbee frames from several networks, never left
+automatic acknowledgement on, and went back to Wi-Fi capture without being unplugged. It has not been compared
+with a second 802.15.4 receiver. Results and procedure: `firmware/IEEE802154-TEST.md` in the WLAN Commander
+repository. Firmware published before 2026-12-23 does not have this mode, and neither do the all-in-one and
+touchscreen images.
+
+### It replaces Wi-Fi capture while it runs
+
+The C5 has one 2.4 GHz front end. From ESP-IDF 5.5.5's coexistence table (`docs/en/api-guides/coexist.rst`),
+which is the IDF behind Arduino core 3.3.11:
+
+| Beside 802.15.4 receive | Espressif says | This firmware |
+|---|---|---|
+| Wi-Fi sniffer | continuous receive: not supported. Scan: unstable | Wi-Fi is stopped, and started again when the mode ends |
+| Bluetooth, connected | supported | the link to the phone stays up |
+| Bluetooth, scanning | continuous receive: not supported | this image never scans |
+| Wi-Fi ranging (`0x07`) | uses the Wi-Fi station | refused with status 128 while the mode runs |
+
+802.15.4 receive has the **lowest priority** of the three, so the board is deaf whenever its Bluetooth
+link is on the air. That loss is reported (`zlink`, `zcut` below), not hidden.
+
+Last start wins: `0x04 1` returns the board to Wi-Fi, `0x0B 1` takes it. **`0x04 0` stops either one**, so an
+app that has never heard of this mode still stops the board on every one of its teardown paths.
+
+Every `0x0B 1` is a fresh run: counters and sequence start at 0, also when the board was already listening.
+The board stops 15 s after the phone's link drops **unless a phone sends `0x0B 1` again**. Reconnecting is not
+enough, because records go only to a connection that asked.
+
+### It never transmits
+
+`esp_ieee802154_enable()` leaves **automatic acknowledgement on**, even though the driver also starts in
+promiscuous mode. The explicit `esp_ieee802154_set_promiscuous(true)` is what turns acknowledgement off, and
+it takes effect at `esp_ieee802154_receive()`. The sketch reads the two transmitter registers back before it
+accepts a frame and again for every status line. If either is on, it shuts the radio down (`zerr=3`).
+
+`scripts/check-c5-ieee802154.py` fails on any transmit call in these sources. With `--elf` it also proves the
+linked image contains no transmit path.
+
+### Commands
+
+| Opcode | Payload | Effect |
+|---|---|---|
+| `0x0A` | `[0x0A][u16 LE dwell ms][channel]…` | 1 to 16 channels, each 11..26; dwell 20..60000 ms. **One bad value refuses the whole write**, so the board never listens to half of what was asked. Defaults: all sixteen, 500 ms. |
+| `0x0B` | `[0x0B][0 or 1]` | Stop or start. Exactly two bytes. |
+
+### Records on `…0002`
+
+An ordinary whole-frame record, `[u16 LE length][payload]`, so batching, back-pressure and retry are the ones
+Wi-Fi frames use. A radiotap header starts with `0x00`; this payload starts with `0xE1`.
+
+| Offset | Field |
+|---|---|
+| 0 | `0xE1` |
+| 1 | header length H, 21 today. Skip to H: a later image may add fields |
+| 2 | kind, 1 = IEEE 802.15.4 |
+| 3 | flags, bit 0 = the radio checked the checksum and it passed |
+| 4 | channel, 11..26 |
+| 5 | level, int8, dBm as the chip reports it. Not calibrated |
+| 6 | link quality, 0..255 |
+| 7 | MAC frame length, 1..125 = record length - H |
+| 8..11 | sequence, u32 LE. Counts every frame received, sent or not: a gap is a drop |
+| 12..19 | arrival time, u64 LE, microseconds since the board started |
+| 20 | run, the low byte of `zgen` |
+| H.. | the MAC frame without its checksum. The driver replaces those two bytes with level and link quality |
+
+Records go only to the connection that sent `0x0B 1`. Another phone that connects inside the link-loss grace
+may be running an app that would read them as Wi-Fi.
+
+### Status on `…0003`
+
+Every image with the mode sends `sig=ieee802154`; an image without it sends no `sig=` at all. The all-in-one
+and touch images generate their source from this sketch without copying the header, so they have no such mode,
+and everything the mode added compiles away: the code and the status line are what they were before it.
+
+| Key | Means |
+|---|---|
+| `zrun` | 1 while listening |
+| `zgen` | start commands received since power-on. An app uses it to tell the answer to its own start from an older line |
+| `zerr` | 0, or why the last start or stop failed: 1 callback, 2 enable, 3 acknowledgement still on, 4 receive, 5 Wi-Fi did not come back |
+| `zch` `zn` `zdwell` | channel now, number of channels, milliseconds on each |
+| `zrx` | frames received |
+| `zdrop` | of those, no room to queue them for the phone |
+| `zcrc` | hardware count of frames with a bad checksum. The driver never delivers those |
+| `zcut` | hardware count of receptions the Bluetooth link broke off |
+| `zlink` | tenths of a percent: **at least** this much radio time went to the Bluetooth link |
+| `zack` | the acknowledgement registers. Anything but 0 is a fault |
+
+`zlink` is a floor computed from what was sent and the connection interval (2M PHY, no retransmissions). The
+chip does not report the true figure. So the share of time spent on one channel is at most
+`(1 / zn) × (1 - zlink / 1000)`.
+
+While listening, the line drops the Wi-Fi counters and `ch=`, so the fields above fit a small notification.
+
 ## The LED says whether a board is alive — and now, whether it was started
 
-A board pulses dim once a second: **green while capturing, blue while idle.** It flashes brighter
-whenever an ANQP answer addressed to **this** board arrives. Three things are then readable across
+A board pulses dim once a second: **green while capturing, purple while listening to 802.15.4, blue
+while idle.** It flashes brighter whenever an ANQP answer addressed to **this** board arrives. Three things are then readable across
 a bench with no serial cable: which boards are alive, which have been told to run, and which are
 getting replies.
 
@@ -188,6 +285,7 @@ board prints it as `mtu=`.
 | `0x06` SET_WIDTH | `[0x06][0, 1 or 2]` | `0` = HT20, `1` = HT40 with the secondary channel **above**, `2` = HT40 **below**. Defaults to `0`. Applied on every `esp_wifi_set_channel`, and immediately on change while running. Any other value is a no-op. |
 | `0x07` FTM_START | `[0x07][u16 request ID LE][six BSSID bytes][primary channel]` | Starts one 802.11mc initiator session while capture is stopped. A busy board returns status 128. |
 | `0x08` FTM_CANCEL | `[0x08][u16 request ID LE]` | Cancels the matching active session. |
+| `0x0A` `0x0B` | see *Listening to Zigbee and Thread* | 802.15.4 channels and dwell; 802.15.4 stop and start. |
 
 The FTM result notification carries version, status, request ID, BSSID, channel, frame
 count, raw RTT in ns, estimated RTT in ns, and distance in cm. Status `0` means the

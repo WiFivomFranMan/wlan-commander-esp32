@@ -36,6 +36,19 @@
 #include "wlc_rx_contract.h"
 #include <NimBLEDevice.h>
 
+// The IEEE 802.15.4 (Zigbee, Thread) listener. Present only when its header sits beside this
+// sketch and the SDK has the radio driver. An image that generates its source from this file
+// without copying the header has no such mode and sends the status line it always sent.
+#if __has_include("wlc_ieee802154.h") && __has_include(<esp_ieee802154.h>)
+#define WLC_HAS_154 1
+#include "wlc_ieee802154.h"
+#include <esp_ieee802154.h>
+#include <esp_timer.h>
+#include <hal/ieee802154_ll.h>
+#else
+#define WLC_HAS_154 0
+#endif
+
 // Firmware identity. Until now the image carried none at all, so "which build is
 // on this board" could only be inferred from which status fields happened to
 // exist — and that only works while the field set keeps changing. Two images
@@ -260,6 +273,45 @@ static inline bool beacon_due(const uint8_t* bssid, uint32_t now) {
   memcpy(e.mac, bssid, 6); e.last = now; e.used = true; return true;
 }
 
+#if WLC_HAS_154
+// ---- IEEE 802.15.4 listener (0x0A / 0x0B) ----
+//
+// **It replaces Wi-Fi capture while it runs.** There is one 2.4 GHz front end, and ESP-IDF 5.5.5
+// lists a Wi-Fi sniffer beside a continuously listening 802.15.4 radio as not supported
+// (docs/en/api-guides/coexist.rst: Sniffer RX x Router = X). Bluetooth connected beside it is
+// supported, which is how the results get out. The last start command wins, so an app that has
+// never heard of this mode still gets Wi-Fi when it sends 0x04.
+//
+// **Receive only.** Nothing here can build or send a frame, and the driver's own transmitter is
+// switched off: `esp_ieee802154_enable()` leaves automatic acknowledgement ON, and the
+// `set_promiscuous(true)` that follows is what turns it off. The registers are read back before
+// any frame is accepted and again for every status line; a radio that still acknowledges is shut
+// down. scripts/check-c5-ieee802154.py fails if a transmit call ever appears in these sources.
+static portMUX_TYPE mux154 = portMUX_INITIALIZER_UNLOCKED;   // guards the staged plan only
+static Wlc154Plan pend154 = {};
+static bool pend154Ready = false;
+static Wlc154Plan plan154 = wlc_154_default_plan();
+static volatile bool want154 = false;       // 0x0B; written by the BLE callback
+static bool     is154        = false;       // loop-owned
+static uint8_t  idx154       = 0;
+static uint32_t hop154       = 0;
+static uint32_t err154       = 0;           // Err154 below; the phone shows it as a failed start
+static uint32_t started154   = 0;
+static volatile uint32_t gen154 = 0;        // start commands received since power-on
+static uint32_t opened154    = 0;           // the gen154 the radio was opened for
+// When the asking phone's link dropped, 0 = it has not. Unlike `discAt`, a reconnect does not clear
+// it: records go only to a connection that asked, so a phone that comes back must ask again.
+static volatile uint32_t lost154 = 0;
+static volatile uint32_t rx154 = 0, drop154 = 0;
+static uint32_t linkBytes154 = 0, linkSends154 = 0;
+// The connection that asked for this mode. Records go to that connection and no other: another
+// phone connecting inside the link-loss grace may be running an app that would read them as Wi-Fi.
+static volatile uint16_t owner154 = 0xFFFF;
+static volatile uint16_t linkInterval = 0;  // 1.25 ms units
+enum Err154 : uint32_t { E154_NONE = 0, E154_CALLBACK = 1, E154_ENABLE = 2, E154_ACK_ON = 3,
+                         E154_RECEIVE = 4, E154_WIFI_BACK = 5 };
+#endif
+
 static NimBLECharacteristic* frameChar = nullptr;
 static NimBLECharacteristic* statChar  = nullptr;
 static NimBLECharacteristic* ftmChar   = nullptr;
@@ -349,27 +401,38 @@ class SrvCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* s, NimBLEConnInfo& info) override {
     connH = info.getConnHandle();
     discAt = 0;                            // reconnected inside the grace: the capture survives
+#if WLC_HAS_154
+    owner154 = 0xFFFF;                     // until this phone asks for the mode itself
+    linkInterval = info.getConnInterval();
+#endif
     s->updateConnParams(info.getConnHandle(), 12, 24, 0, 400);
   }
+#if WLC_HAS_154
+  void onConnParamsUpdate(NimBLEConnInfo& info) override { linkInterval = info.getConnInterval(); }
+#endif
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
     connH = 0xFFFF;
     // 0 means "connected", so a disconnect landing exactly on millis() == 0 must not read as
     // one. Nudging to 1 costs a millisecond of grace and removes the case entirely.
     uint32_t t = millis();
     discAt = t ? t : 1;
+#if WLC_HAS_154
+    lost154 = discAt;
+#endif
     NimBLEDevice::startAdvertising();
   }
 };
 // Phone -> board: 0x01=SET_CHANNELS(+chan bytes); 0x02=ADD_POKE(+ [6 bssid,1 ch] records);
 // 0x03=SET_POKE_ENABLE(+1 byte 0/1); 0x04=SET_RUN(+1 byte 0/1); 0x05=SET_FILTER(+u32 LE mask);
-// 0x06=SET_WIDTH(+1 byte 0/1/2); 0x09=SET_POKE_SCOPE(+1 byte 0 HS2.0 only / 1 include 11u).
+// 0x06=SET_WIDTH(+1 byte 0/1/2); 0x09=SET_POKE_SCOPE(+1 byte 0 HS2.0 only / 1 include 11u);
+// 0x0A=802.15.4 channels and dwell; 0x0B=802.15.4 run 0/1 (see wlc_ieee802154.h).
 //
 // Nothing here calls the wifi driver. 0x01 has always staged into `pendCh` for `loop()` to adopt,
 // and the three new opcodes follow it rather than acting: they set a `want*` and `loop()`
 // reconciles. That is what keeps the start ordering — filter, then channel+width, then
 // promiscuous — in one place, and off the NimBLE host task.
 class CmdCB : public NimBLECharacteristicCallbacks {
-  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo&) override {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& info) override {
     NimBLEAttValue v = c->getValue();
     const uint8_t* d = v.data(); size_t n = v.length();
     if (n >= 2 && d[0] == 0x01) {
@@ -388,6 +451,11 @@ class CmdCB : public NimBLECharacteristicCallbacks {
     } else if (n >= 2 && d[0] == 0x03) {          // SET_POKE_ENABLE
       pokeEnable = (d[1] != 0);
     } else if (n >= 2 && d[0] == 0x04) {          // SET_RUN
+#if WLC_HAS_154
+      // One radio, last start wins. Run=0 is "stop receiving", whatever is being received: every
+      // app's stop and teardown path already sends it.
+      want154 = false;
+#endif
       wantRun = (d[1] != 0);
     } else if (n >= 5 && d[0] == 0x05) {          // SET_FILTER, u32 little-endian
       wantFilt = (uint32_t)d[1] | ((uint32_t)d[2] << 8)
@@ -404,6 +472,23 @@ class CmdCB : public NimBLECharacteristicCallbacks {
       if (!busy) { ftmQueued = request; ftmHasQueued = true; }
       portEXIT_CRITICAL(&ftmMux);
       if (busy) ftm_make_result(request.id, request.mac, request.channel, 128, 0, 0, 0, 0);
+#if WLC_HAS_154
+    } else if (n >= 1 && d[0] == WLC_CMD_154_SETUP) {
+      Wlc154Plan p;
+      if (wlc_154_parse_setup(d, n, &p)) {
+        portENTER_CRITICAL(&mux154);
+        pend154 = p; pend154Ready = true;
+        portEXIT_CRITICAL(&mux154);
+      }
+    } else if (n == 2 && d[0] == WLC_CMD_154_RUN && d[1] <= 1) {
+      if (d[1]) {
+        owner154 = info.getConnHandle();
+        lost154 = 0;
+        gen154 = gen154 + 1;
+        wantRun = false; want154 = true;
+      }
+      else      { want154 = false; }
+#endif
     } else if (n == 2 && d[0] == 0x09 && d[1] <= 1) { // SET_POKE_SCOPE
       if (pokeInterworking != (d[1] != 0)) {
         pokeInterworking = (d[1] != 0);
@@ -474,6 +559,86 @@ static int build_gas(uint8_t* b, uint8_t tok, bool location_set) {
 
 static uint8_t cur_ch = 1;
 static uint8_t myMac[6];
+
+// True while the 802.15.4 listener has the radio. Constant false in an image without it.
+static inline bool listening_154() {
+#if WLC_HAS_154
+  return is154;
+#else
+  return false;
+#endif
+}
+
+#if WLC_HAS_154
+static bool can_ack_154() {
+  return ieee802154_ll_get_tx_auto_ack() || ieee802154_ll_get_tx_enhance_ack();
+}
+
+// Runs in the radio's interrupt, or in loop() when a channel change finds a finished frame.
+static void IRAM_ATTR rx_done_154(uint8_t* frame, esp_ieee802154_frame_info_t* info) {
+  const int len = wlc_154_mac_length(frame[0]);
+  const uint8_t channel = wlc_154_channel_from_register(ieee802154_ll_get_freq());
+  if (len > 0 && channel) {
+    const uint32_t seq = rx154;
+    rx154 = seq + 1;
+    uint8_t head[WLC_SIG_HEADER_BYTES];
+    const int h = wlc_154_pack_header(head, channel, wlc_154_rssi(frame), wlc_154_lqi(frame),
+                                      (uint8_t)len, seq, info->timestamp, (uint8_t)gen154);
+    if (!pool_push(head, h, frame + 1, len)) drop154 = drop154 + 1;
+    const uint32_t u = pool_used();
+    if (u > poolmax) poolmax = u;
+  }
+  esp_ieee802154_receive_handle_done(frame);   // the driver has 20 buffers; never keep one
+}
+
+static void close_154() {
+  esp_ieee802154_sleep();
+  esp_ieee802154_disable();
+  esp_ieee802154_event_callback_list_unregister();
+  rtail = rhead;                               // no producer is running here
+  is154 = false;
+}
+
+// Wi-Fi is stopped, not merely quiet, while the mode runs. This puts it back exactly as setup()
+// left it; a failure is reported because a board that lost Wi-Fi looks like one that hears nothing.
+static bool wifi_back_154() {
+  if (esp_wifi_start() != ESP_OK) return false;
+  esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO); // must precede set_channel on this part
+  esp_wifi_set_promiscuous(false);
+  return esp_wifi_set_channel(cur_ch, WIFI_SECOND_CHAN_NONE) == ESP_OK;
+}
+
+static uint32_t open_154(uint32_t now) {
+  opened154 = gen154;                          // first, so a start that lands during this reopens
+  rx154 = 0; drop154 = 0; linkBytes154 = 0; linkSends154 = 0;
+  idx154 = 0; hop154 = now; started154 = now;
+  rtail = rhead;
+  esp_wifi_stop();
+  esp_ieee802154_event_cb_list_t cb = {};
+  cb.rx_done_cb = rx_done_154;
+  if (esp_ieee802154_event_callback_list_register(cb) != ESP_OK) return E154_CALLBACK;
+  if (esp_ieee802154_enable() != ESP_OK) {
+    esp_ieee802154_event_callback_list_unregister();
+    return E154_ENABLE;
+  }
+  is154 = true;
+  esp_ieee802154_set_promiscuous(true);        // and with it every automatic acknowledgement off
+  esp_ieee802154_set_coordinator(false);
+  esp_ieee802154_set_rx_when_idle(true);       // listen again after each frame
+  esp_ieee802154_set_channel(plan154.channels[0]);
+  const bool receiving = esp_ieee802154_receive() == ESP_OK;  // applies the settings above
+  if (can_ack_154()) { close_154(); return E154_ACK_ON; }
+  if (!receiving)    { close_154(); return E154_RECEIVE; }
+  return E154_NONE;
+}
+
+// Lands on plan154.channels[idx154]. The new channel takes effect on receive.
+static void tune_154(uint32_t now) {
+  hop154 = now;
+  esp_ieee802154_set_channel(plan154.channels[idx154]);
+  esp_ieee802154_receive();
+}
+#endif
 
 // GAS responses addressed to **this board**, as opposed to every GAS response on the channel.
 //
@@ -659,6 +824,10 @@ static void led_tick(uint32_t now) {
 
   if (now - lastBeat >= 1000) {
     lastBeat = now;
+#if WLC_HAS_154
+    if (is154) rgbLedWrite(RGB_BUILTIN, 12, 0, 12);  // dim purple: listening to 802.15.4
+    else
+#endif
     if (isRun) rgbLedWrite(RGB_BUILTIN, 0, 12, 0);   // dim green: capturing
     else       rgbLedWrite(RGB_BUILTIN, 0, 0, 14);   // dim blue: alive, idle. Dark still = broken
     litUntil = now + 60;
@@ -706,7 +875,15 @@ static bool emit(const uint8_t* p, int n) {
   // cannot report mbuf failure. Snapshot each payload for this exact peer so
   // successful handoff owns the bytes and backpressure leaves the ring intact.
   const uint16_t peer = connH;
-  if (peer != 0xFFFF && frameChar->notify(p, (size_t)n, peer)) { txok++; return true; }
+#if WLC_HAS_154
+  if (peer != 0xFFFF && frameChar->notify(p, (size_t)n, peer)) {
+    txok++;
+    if (is154) { linkBytes154 += (uint32_t)n; linkSends154++; }
+    return true;
+  }
+#else
+  if (peer != 0xFFFF && frameChar->notify(p, (size_t)n, peer)) { txok++; return true; } // touch build edits this line
+#endif
   nfail++;
   frameRetryAt = millis() + frameRetryMs;
   frameRetryWaiting = true;
@@ -753,9 +930,15 @@ static bool emit_fragments(const uint8_t* p, uint16_t total, uint16_t cap) {
   return true;
 }
 
+static bool frames_wanted() {
+#if WLC_HAS_154
+  if (is154) return subscribed && owner154 != 0xFFFF && owner154 == connH;
+#endif
+  return subscribed && isRun;
+}
 // Called after controls on every loop; a failed send never blocks Stop or status work.
 static void drain_frame_notifications(uint32_t now) {
-  if (subscribed && isRun && frameChar) {
+  if (frames_wanted() && frameChar) {
     if (frameRetryWaiting && (int32_t)(now - frameRetryAt) < 0) return;
     static uint8_t batch[BLE_BUF];
     uint16_t cap = notify_cap();
@@ -828,7 +1011,12 @@ void loop() {
     }
   }
   if (haveRequest) {
-    if (ftmActive || isRun || wantRun) {
+#if WLC_HAS_154
+    const bool radioTaken = is154 || want154;
+#else
+    const bool radioTaken = false;
+#endif
+    if (ftmActive || isRun || wantRun || radioTaken) {
       ftm_make_result(request.id, request.mac, request.channel, 128, 0, 0, 0, 0);
     } else if (!((request.channel >= 1 && request.channel <= 14) ||
                  (request.channel >= 36 && request.channel <= 177))) {
@@ -885,9 +1073,28 @@ void loop() {
     linkStops++;
   }
 
+#if WLC_HAS_154
+  portENTER_CRITICAL(&mux154);
+  const bool newPlan = pend154Ready;
+  if (newPlan) { plan154 = pend154; pend154Ready = false; }
+  portEXIT_CRITICAL(&mux154);
+  if (newPlan) { idx154 = 0; if (is154) tune_154(now); }
+  if (want154 && lost154 != 0 && (uint32_t)(now - lost154) >= LINK_LOSS_GRACE_MS) {
+    want154 = false; lost154 = 0; linkStops++;
+  }
+  // Every start is a fresh run with its counters at 0, so a start while listening closes first.
+  // Otherwise give the radio back before the Wi-Fi start below can ask for it.
+  if (is154 && (!want154 || opened154 != gen154)) {
+    close_154();
+    if (!want154) err154 = wifi_back_154() ? E154_NONE : E154_WIFI_BACK;
+  }
+#endif
+
   // Reconcile what the phone asked for. Every wifi driver call in this sketch is reached from
   // here, so the start order — filter, then channel+width, then promiscuous — is stated once.
-  if (wantRun != isRun && !ftmActive) {
+  // `!listening_154()`: a start command can land between the check above and this line, and
+  // Wi-Fi is stopped until the listener closes. The next pass takes it.
+  if (wantRun != isRun && !ftmActive && !listening_154()) {
     isRun = wantRun;
     if (isRun) {
       appliedFilt = wantFilt;
@@ -926,6 +1133,17 @@ void loop() {
     if (esp_wifi_set_channel(want, (wifi_second_chan_t)appliedWidth) == ESP_OK) cur_ch = want;
     else chfail++;   // e.g. HT40 on a channel with no partner: skipped, and said so
   }
+
+#if WLC_HAS_154
+  if (want154 && !is154 && !isRun && !ftmActive) {
+    err154 = open_154(now);
+    if (err154 != E154_NONE) { want154 = false; wifi_back_154(); }   // say so once; do not retry
+  }
+  if (is154 && plan154.count > 1 && now - hop154 >= plan154.dwell_ms) {
+    idx154 = (idx154 + 1) % plan154.count;
+    tune_154(now);
+  }
+#endif
 
   // ANQP poke: while dwelling on cur_ch, send a GAS request to one due co-channel Passpoint AP.
   // Sparse (one per check, each AP every POKE_EACH_MS) so it barely dents our own sniffing.
@@ -977,6 +1195,36 @@ void loop() {
     // driver's actual state; `filt=`/`width=` are the *commanded* values, so that a write made
     // while stopped reads back immediately instead of after the next start.
     const uint32_t lastpair = rxlastpair;
+#if WLC_HAS_154
+    // Read back, not assumed: a listener whose radio could acknowledge is shut down on the spot.
+    if (is154 && can_ack_154()) {
+      close_154(); want154 = false; wifi_back_154(); err154 = E154_ACK_ON;
+    }
+    Wlc154Status st = {};
+    st.running = is154;
+    st.run = gen154;
+    st.error = err154;
+    if (is154) {
+      st.channel = plan154.channels[idx154];
+      st.channels = plan154.count;
+      st.dwell_ms = plan154.dwell_ms;
+      st.received = rx154;
+      st.dropped = drop154;
+      st.bad_checksum = ieee802154_ll_get_crc_error_cnt();     // cleared by the driver at start
+      st.cut_by_link  = ieee802154_ll_get_rx_abort_coex_cnt();
+      const uint32_t ran = now - started154;
+      st.link_permille = wlc_permille(
+          wlc_ble_floor_us(linkBytes154, linkSends154, ran, linkInterval), ran);
+      st.can_ack = can_ack_154();
+    }
+    char sig[256];
+    int sigLen = wlc_154_status(sig, sizeof(sig) - 1, st);
+    if (sigLen < 0 || sigLen >= int(sizeof(sig)) - 1) sigLen = 0;
+    sig[sigLen] = ' '; sig[sigLen + 1] = 0;                    // separates it from the next key
+#define WLC_SIG_FMT "%s"
+#else
+#define WLC_SIG_FMT ""   // an image without the listener sends the line it always sent, byte for byte
+#endif
 #ifdef WLC_FW_VERSION
     // Images that state a version (the all-in-one and touch builds) also say which product and
     // build they are, right after fw= so a truncated notification still carries them. The app's
@@ -985,11 +1233,11 @@ void loop() {
     // stable sniffer's line unchanged.
     char msg[640];
     snprintf(msg, sizeof(msg),
-             "fw=%s product=%s build=%s version=%s rxlast=%lu/%lu rxobserved=%lu rxcontract=2 rxerr=%lu rxlen=%lu run=%d poke=%d filt=%lx width=%u "
+             "fw=%s product=%s build=%s version=%s " WLC_SIG_FMT "rxlast=%lu/%lu rxobserved=%lu rxcontract=2 rxerr=%lu rxlen=%lu run=%d poke=%d filt=%lx width=%u "
 #else
-    char msg[512]; // Includes explicit RX-contract/refusal counters.
+    char msg[576]; // Includes explicit RX-contract/refusal counters and the sig= block.
     snprintf(msg, sizeof(msg),
-             "fw=%s rxlast=%lu/%lu rxobserved=%lu rxcontract=2 rxerr=%lu rxlen=%lu run=%d poke=%d filt=%lx width=%u "
+             "fw=%s " WLC_SIG_FMT "rxlast=%lu/%lu rxobserved=%lu rxcontract=2 rxerr=%lu rxlen=%lu run=%d poke=%d filt=%lx width=%u "
 #endif
              "cap=%lu fwd=%lu txok=%lu txrec=%lu evt=%lu gasResp=%lu gasMine=%lu pp=%d poked=%lu ddrop=%lu rdrop=%lu "
              "odrop=%lu bdrop=%lu nfail=%lu frag=%lu poolmax=%lu chfail=%lu heap=%lu mtu=%u "
@@ -997,6 +1245,9 @@ void loop() {
              WLC_FW_GIT,
 #ifdef WLC_FW_VERSION
              WLC_FW_PRODUCT, WLC_FW_BUILD_DATE, WLC_FW_VERSION,
+#endif
+#if WLC_HAS_154
+             sig,
 #endif
              (unsigned long)(lastpair >> 16), (unsigned long)(lastpair & 0xffff), (unsigned long)rxobserved, (unsigned long)rxerr, (unsigned long)rxlen,
              isRun ? 1 : 0, pokeEnable ? 1 : 0, (unsigned long)wantFilt, (unsigned)wantWidth,
@@ -1008,13 +1259,31 @@ void loop() {
              (unsigned long)esp_get_free_heap_size(), (unsigned)notify_cap() + 3,
              (unsigned long)cap24, (unsigned long)cap5, cur_ch, subscribed?1:0,
              (unsigned long)linkStops);
+#if WLC_HAS_154
+    // While the listener runs, the Wi-Fi half of the line is all stopped counters and a Wi-Fi
+    // `ch=` nobody is on. A shorter line keeps every 802.15.4 field inside a small notification.
+    if (is154) {
+      snprintf(msg, sizeof(msg),
+               "fw=%s %srun=0 txok=%lu nfail=%lu poolmax=%lu heap=%lu mtu=%u sub=%d linkstop=%lu",
+               WLC_FW_GIT, sig, (unsigned long)txok, (unsigned long)nfail, (unsigned long)poolmax,
+               (unsigned long)esp_get_free_heap_size(), (unsigned)notify_cap() + 3,
+               subscribed ? 1 : 0, (unsigned long)linkStops);
+    }
+#endif
     // HWCDC's default TX ring is 256 bytes, smaller than the BLE status. Keep
     // a complete, compact USB line so bounded logging remains readable.
     char usb[128];
-    const int usbLen = snprintf(usb, sizeof(usb),
+    int usbLen = snprintf(usb, sizeof(usb),
         "fw=%s rxcontract=2 run=%d ch=%u cap=%lu rxerr=%lu rxlen=%lu\n",
         WLC_FW_GIT, isRun ? 1 : 0, cur_ch, (unsigned long)captured,
         (unsigned long)rxerr, (unsigned long)rxlen);
+#if WLC_HAS_154
+    if (is154) {
+      usbLen = snprintf(usb, sizeof(usb), "fw=%s zrun=1 zch=%u zrx=%lu zdrop=%lu zcrc=%lu zcut=%lu zack=%d\n",
+          WLC_FW_GIT, st.channel, (unsigned long)st.received, (unsigned long)st.dropped,
+          (unsigned long)st.bad_checksum, (unsigned long)st.cut_by_link, st.can_ack ? 1 : 0);
+    }
+#endif
     if (usbLen > 0 && usbLen < int(sizeof(usb)) && Serial.availableForWrite() >= usbLen) {
       Serial.write((const uint8_t*)usb, size_t(usbLen));
     }

@@ -73,8 +73,8 @@ python3 check_build.py --build /tmp/wlc-airhorn-build --config sdkconfig
 ```
 
 The checker verifies RF scratch address/type/size, 128 KiB heap exclusion, SRAM
-section ends, adctrig, SDK configuration and image size. The tested image has
-928 bytes of static SRAM margin. The portal lease-fix build has a 1,257,568-byte application; the earlier RF bench image had 1,257,472 bytes. Their hardware evidence is recorded separately. Preserve the
+section ends, adctrig, SDK configuration and image size. The first tested image had
+928 bytes of static SRAM margin; the November 26 release and the December 22 builds have 424. The portal lease-fix build has a 1,257,568-byte application; the earlier RF bench image had 1,257,472 bytes. Their hardware evidence is recorded separately. Preserve the
 combined-build-report.json, generated source manifest and sdkconfig. The filename
 remains wlc_sniffer_sdr.bin for build compatibility. Scripts do not flash hardware.
 
@@ -82,6 +82,10 @@ remains wlc_sniffer_sdr.bin for build compatibility. Scripts do not flash hardwa
 python3 -m unittest discover -s scripts/tests -p 'test_c5_airhorn.py' -v
 python3 -m unittest discover -s scripts/tests -p 'test_c5_sdr*.py' -v
 ```
+
+Images built before 2026-12-22 hang when esptool asks for the flash loader over USB on chip revision 1.0,
+and need BOOT plus RESET. The cause, the fix and the spectrum speed-up of the same date are in the
+notes for the spectrum-only image, `firmware/wlc_sniffer_sdr/README.md` in the WLAN Commander repository.
 
 Before flashing, identify the board and preserve two matching independent complete
 flash backups outside /tmp. Verify full restoration after testing. Bench evidence

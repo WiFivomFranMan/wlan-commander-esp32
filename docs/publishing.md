@@ -66,11 +66,11 @@ minutes. A user flashed a board from the site and got it. Three things now preve
    `fw=` names that commit. Flash one board and read back `fw=`. Keep the build output.
 2. The bootloader, partition table and `boot_app0` should be byte-identical to the previous
    stable; compare hashes. A difference means the toolchain or layout moved, so stop and work out why.
-3. Package: four regions, a source tarball (`wlc_sniffer.ino`, `wlc_rx_contract.h`,
+3. Package: four regions, a source tarball (`wlc_sniffer.ino`, `wlc_rx_contract.h`, `wlc_ieee802154.h`,
    `build.options.json`, `flash_args`, LICENSE, BUILD.md), `.sha256` for each, and `.sig` for the
    application binary and the source tarball (release key; verify each signature).
 4. Here: add `firmware/<version>/` (never overwrite an earlier version's bytes), point
-   `manifest.json` and `ota.json` at it, update `wlc_sniffer.ino`/`wlc_rx_contract.h` and the
+   `manifest.json` and `ota.json` at it, update `wlc_sniffer.ino`, `wlc_rx_contract.h`, `wlc_ieee802154.h` and the
    README table. Tag `c5-sniffer-<date>-<sha>` and publish a GitHub release with the assets.
 5. Website: copy the regions to `public/firmware/esp32-c5/<version>/`, update
    `public/sensors/esp32-c5/flash/stable.json`, `content/imported/esp32/manifest.json`, the

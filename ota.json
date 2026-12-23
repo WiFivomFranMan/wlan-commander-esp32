@@ -1,10 +1,10 @@
 {
   "//": "Current stable C5 sniffer. 'sha' is the value a board prints as fw= in its status line. Boards do not update themselves from this file; the WLAN Commander app judges updates from https://wlancommander.com/releases.json.",
-  "sha": "b707a7c",
-  "url": "https://wifivomfranman.github.io/wlan-commander-esp32/firmware/2026.11.26+b707a7c/wlc_sniffer.ino.bin",
-  "size": 1397568,
-  "sha256": "cb55d975ae8f3a4a3959ee72f6c413346c7d7ef3542fe9ed118a571b5fbb0d51",
-  "built": "2026-11-26",
+  "sha": "ba478e1",
+  "url": "https://wifivomfranman.github.io/wlan-commander-esp32/firmware/2026.12.23+ba478e1/wlc_sniffer.ino.bin",
+  "size": 1412384,
+  "sha256": "d2dc641e1a723b27b9ef7b1c3d609280b8c3a258077ee04f06060cbc9d057f0c",
+  "built": "2026-12-23",
   "chip": "ESP32-C5",
   "min_free_slot": 1966080
 }

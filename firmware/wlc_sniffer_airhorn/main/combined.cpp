@@ -10,6 +10,8 @@
 #include "esp_wifi.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "soc/pcr_reg.h"
+#include "esp_private/esp_modem_clock.h"
 #include "esp_mac.h"
 #include "soc/soc.h"
 #include "command_policy.h"
@@ -115,6 +117,7 @@ static_assert(POOL_BYTES <= 65536, "Packet pool exceeds shared SRAM half-bank");
 static void reply(const char* text) { burst_serial_send(text, strlen(text)); }
 
 static bool restore_sniffer() {
+    modem_clock_module_disable(PERIPH_BT_MODULE); // pairs with enter_spectrum(), the only way here
     // A complete Wi-Fi teardown discards all private RF-test state before
     // Arduino starts the normal receiver again. Capture remains explicitly idle.
     esp_wifi_stop();
@@ -169,6 +172,10 @@ static bool enter_spectrum() {
         esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK ||
         esp_wifi_set_promiscuous(true) != ESP_OK ||
         esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE) != ESP_OK) return false;
+    // Each capture touches a register in the Bluetooth block. NimBLE's shutdown turned that block's
+    // clock off, and then every access waits about 0.8 ms for a timeout. IDF counts users of the
+    // clock, so restore_sniffer() must give this one back. Failures above end in a restart.
+    modem_clock_module_enable(PERIPH_BT_MODULE);
     wlc_sdr_reset();
     spectrum_mode = true;
     last_command_us = esp_timer_get_time();
@@ -193,6 +200,12 @@ static bool enter_generator() {
 }
 
 void setup() {
+    // Chip revision 1.0: after a reset into the flash loader, the ROM waits for ever on UART0 if
+    // its clocks are off (https://github.com/espressif/esp-idf/issues/18089). IDF turns them off
+    // at start-up when UART0 is not the console, and its exception for this chip covers only the
+    // USB console. This image has no console, so turn them back on and leave them on.
+    REG_SET_BIT(PCR_UART0_CONF_REG, PCR_UART0_CLK_EN);
+    REG_SET_BIT(PCR_UART0_SCLK_CONF_REG, PCR_UART0_SCLK_EN);
     // Neither Arduino Serial nor the SDK console may consume this USB endpoint.
     esp_log_level_set("*", ESP_LOG_NONE);
     burst_serial_init();

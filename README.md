@@ -15,14 +15,16 @@ remain available for existing devices and integrations.
 
 | Channel / model | Firmware | Use |
 |---|---|---|
-| Experimental screenless C5 · 8 MB | WLAN Commander C5 All-in-One · built November 26, 2026 | Latest browser default: BLE capture, USB spectrum, approved RF tools |
+| Experimental screenless C5 · 8 MB | WLAN Commander C5 All-in-One 2026.12.23 | Browser default: Wi-Fi scanning over Bluetooth, USB spectrum, approved RF tools. No Zigbee or Thread |
 | Touch-LCD-2.8 · 32 MB | October 28 launcher + November 26 sensor | HS2.0 Passpoint, finite radar repeat and one-tap attenuation presets |
 | Touch-LCD-1.69 · 16 MB | October 28 launcher + November 26 sensor | Same features; basic BLE scan/Stop observed on one board; full QA pending |
-| Stable screenless C5 sniffer · 4/8 MB | `2026.11.26+b707a7c` | BLE sniffer with the November BLE forwarding fix (rx5); explicit browser option |
+| Stable screenless C5 sniffer · 4/8 MB | `2026.12.23+ba478e1` | Wi-Fi scanning over Bluetooth, plus listening for Zigbee and Thread; explicit browser option |
 
 [November 26 touchscreen prerelease, image ZIPs, signatures and complete source](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/c5-touch-2026.11.26-9b539ed).
 
-November 26 bundles retain the October 28 launcher and boot regions and replace the sensor slots with the rx5 BLE forwarding fix and product/version identity. The all-in-one is also rebuilt. November 27 limited hardware checks: one 8 MB screenless board and one Touch-LCD-1.69 board flashed the exact published regions with independent readback verification. Pixel 6 Pro / Android 16 / app build 170 received BLE AP/client results on channels 6 and 36 and stopped both boards; USB status independently confirmed Stop. The 1.69 launcher framebuffer and software Sensor navigation were checked. These observations do not qualify physical touch, RF tools, ranging, sustained operation, reconnect or combined-device topologies. The 2.8-inch November sensor slot remains hardware QA pending.
+The December 23 screenless all-in-one replaces the November 26 build. USB spectrum is faster (about 313 spectra per second instead of 207 at 256 bins, 166 instead of 130 at 512 bins, on 2.4 GHz), and the board no longer hangs when a flashing program asks for download mode. A board still running an older all-in-one can hang one last time while taking this update: hold BOOT, tap RESET, and flash. It has no Zigbee or Thread listening. December 23 check on one 8 MB board, driven by a computer with no phone: flashing the exact published files with every region's digest verified after writing, 10 of 10 entries to download mode, complete USB spectrum sweeps on 2.4 and 5 GHz, four rounds of spectrum followed by Wi-Fi capture over Bluetooth, and five minutes of continuous Wi-Fi capture over Bluetooth. Not checked with this build: a phone or the app, the RF tools, ranging, reconnects, runs longer than five minutes, or a second board. Touchscreen images are unchanged.
+
+November 26 bundles retain the October 28 launcher and boot regions and replace the sensor slots with the rx5 BLE forwarding fix and product/version identity. The November 26 all-in-one was rebuilt too and has since been replaced by the December 23 build. November 27 limited hardware checks: one 8 MB screenless board and one Touch-LCD-1.69 board flashed the exact published regions with independent readback verification. Pixel 6 Pro / Android 16 / app build 170 received BLE AP/client results on channels 6 and 36 and stopped both boards; USB status independently confirmed Stop. The 1.69 launcher framebuffer and software Sensor navigation were checked. These observations do not qualify physical touch, RF tools, ranging, sustained operation, reconnect or combined-device topologies. The 2.8-inch November sensor slot remains hardware QA pending.
 [Current installation and qualification](docs/experimental-c5.md) ·
 [Touchscreen source](firmware/c5_touch/) · [Publication runbook](docs/publishing.md).
 
@@ -30,15 +32,11 @@ The all-in-one remains experimental and GPL-3.0-or-later. Earlier images had six
 
 Touchscreen Passpoint matches the WFA HS2.0 vendor IE by default. Enable **Include Interworking-only** for 802.11u Interworking advertisements. An advertised IE is not proof of successful service authentication. AirHORN requires a signed device approval and per-session shielding acknowledgement.
 
-The stable sniffer was updated on November 26, 2026 to `2026.11.26+b707a7c`. It fixes a fault in
-`2026.09.07+1876915` where, after a few minutes of capture, the board kept capturing but stopped
-forwarding frames to the phone over Bluetooth. Boards running September firmware should be
-reflashed; the WLAN Commander app now says so on the board's device page. September bytes stay
-published at their original paths. Stable files: `manifest.json`, `ota.json`,
-`firmware/2026.11.26+b707a7c/`, source `wlc_sniffer.ino` + `wlc_rx_contract.h`.
+The stable sniffer was updated on December 23, 2026 to `2026.12.23+ba478e1`. It can now also listen for Zigbee and Thread networks (IEEE 802.15.4, channels 11 to 26), which needs WLAN Commander build 186 or later. The board has one 2.4 GHz radio, so Wi-Fi scanning stops while it listens. The listener is built to receive only.
 
-The older screenless all-in-one (October 20) and touchscreen sensor slots (October 28) predate this
-fix. Their November 26 replacements are published in the experimental channels above.
+December 23 check on one 8 MB board (chip revision 1.0), driven by a computer with no phone: the exact four published files were flashed and read back identical; 12 minutes of Wi-Fi scanning over Bluetooth on 2.4 and 5 GHz captured about 51,700 frames with none dropped by a full queue and no gap over 1 second; 10 minutes of listening on channel 25 received 914 frames from 8 nearby networks with none dropped and no radio errors; listening stopped by itself after the Bluetooth link closed; Wi-Fi scanning then started again on both bands without unplugging the board. Not checked with this build: a phone or the app, a known Thread network, a 4 MB board, a second board, a second receiver to confirm that the board sends nothing while it listens, or how many Zigbee and Thread frames it misses while Bluetooth shares the radio.
+
+Boards still running September firmware (`2026.09.07+1876915`) should be reflashed: after a few minutes of capture they stop forwarding frames to the phone. The WLAN Commander app says so on the board's device page. Earlier files stay published at their original paths. Stable files: `manifest.json`, `ota.json`, `firmware/2026.12.23+ba478e1/`, source `wlc_sniffer.ino` + `wlc_rx_contract.h` + `wlc_ieee802154.h`.
 
 ## What it does
 
@@ -78,10 +76,10 @@ buying now.
 ```
 esptool --port /dev/cu.usbmodemXXXX --no-stub write-flash \
   --flash-mode dio --flash-freq 80m --flash-size 4MB \
-  0x2000  firmware/wlc_sniffer.ino.bootloader.bin \
-  0x8000  firmware/wlc_sniffer.ino.partitions.bin \
-  0xe000  firmware/boot_app0.bin \
-  0x10000 firmware/wlc_sniffer.ino.bin
+  0x2000  firmware/2026.12.23+ba478e1/wlc_sniffer.ino.bootloader.bin \
+  0x8000  firmware/2026.12.23+ba478e1/wlc_sniffer.ino.partitions.bin \
+  0xe000  firmware/2026.12.23+ba478e1/boot_app0.bin \
+  0x10000 firmware/2026.12.23+ba478e1/wlc_sniffer.ino.bin
 ```
 
 `--no-stub` is deliberate: on the boards tested here the stub loader often fails to start, and
