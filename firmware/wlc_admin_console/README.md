@@ -1,105 +1,90 @@
-# WLAN Commander Admin & Console Sensor (`wlc_admin_console`)
+# S3 console (`firmware/wlc_admin_console`)
 
-MIT-licensed embedded Out-of-Band (OOB) serial console server, USB-C multi-cable multiplexer, BLE 5.0 / Wi-Fi / 802.1X / ESP-NOW mesh bridge, and crash-cart KVM firmware for **ESP32-S3 (N16R8 16 MB + OPI PSRAM)** and **ESP32-C5**.
+Out-of-band (OOB) serial console server, USB-C multi-cable multiplexer, Bluetooth LE 5.0 / Wi-Fi / 802.1X / ESP-NOW mesh bridge, and crash-cart HID KVM firmware for **ESP32-S3 N16R8**. It is a serial console server for switches, routers and servers — not a Wi-Fi packet sniffer.
 
-## Security & Operational Model
+## What it does
 
-- **RF-Silent Unprovisioned Boot:** Unprovisioned boards keep Wi-Fi completely OFF (no open SoftAP, no unauthenticated SSH/HTTP sockets). Only physical USB control (`WLCINFO?` / `WLC_CTL`) and authenticated BLE handshake discovery run until provisioned.
-- **Dual-Tier Auth (`security_tier`):**
-  - `high_permanent`: `ssh-ed25519` public-key auth only (SSHv2 & BLE X25519+Ed25519), password auth disabled, web console disabled.
-  - `gobag_rescue`: `ssh-ed25519` keys + salted `PBKDF2-HMAC-SHA256` `admin` password + optional rotatable `smarthands` PIN/password + self-contained offline Web Rescue Terminal (no external assets/CDN, `HttpOnly`/`SameSite=Strict` random session cookie + `X-WLC-CSRF` header + rate-limiting backoff).
-- **Transactional 90-Second `Commit-Confirm`:** `stage_config` persists `cfg_candidate` with a random token and 90 s timer alongside `cfg_known_good`. Missing `confirm_config` within 90 s (or across an unexpected reboot) automatically rolls back to `cfg_known_good`.
-- **Anti-Theft 10-Second `BOOT` Physical Wipe:** Holding `BOOT` (`GPIO 0` on ESP32-S3, `GPIO 28` on ESP32-C5) for 10 seconds cryptographically overwrites and clears **both** NVS credentials/keys **and** the `LittleFS` Black-Box Flight Recorder log before rebooting. Short press (< 2.5 s) opens a 60 s physical USB re-provisioning window. **Power-up guard:** the button does nothing until it has read released for 200 ms. A pin already low when the firmware starts prints `WLC_BOOT_HELD_AT_POWERUP` and is never counted as a press, then `WLC_BOOT_ARMED` once it is released. `GPIO 0` is also the USB-serial auto-reset line: a host or a weak hub holding it low used to wipe the board again after every restart (2026-12-19). Implementation and tests: `wlc_boot_button.{h,cpp}`, `test_boot_button_power_up_guard`.
+- **RF-silent unprovisioned boot:** unprovisioned boards keep Wi-Fi completely off (no open SoftAP, no unauthenticated SSH or HTTP listeners). Only physical USB control (`WLCINFO?` / `WLC_CTL <json>`) and authenticated BLE discovery run until provisioned.
+- **RS-232 and USB serial bridging** over Bluetooth LE (`WLC-BLE-FRAG-v1` framed GATT characteristics `…0002` console, `…0003` status, `…0004` control) and SSHv2 (`curve25519-sha256`, `ssh-ed25519`, `chacha20-poly1305@openssh.com`, `aes256-ctr` / `aes128-ctr`, RFC 4335 `break`, interactive `Ctrl-]` port switcher, and `exec` contracts for `picocom --baud <baud> -- '<path>'` and `wlc-console-ctl`).
+- **Three USB-OTG Port 2 roles on ESP32-S3:**
+  - `otg_host_vcp` (recommended default): USB-OTG host with hub support for CDC-ACM, FTDI (`0x0403`), CP210x (`0x10C4`), CH34x (`0x1A86`) and PL2303 (`0x067B`) console cables exposed as `/dev/ttyUSB0`..`/dev/ttyUSB7`.
+  - `device_composite`: TinyUSB `CDC-NCM` wired Ethernet (`198.18.42.1/24`, DHCP `198.18.42.2..10`) + `CDC-ACM` serial for phones and laptops.
+  - `device_hid_kvm`: `USBHIDKeyboard` + `CDC-ACM` for BIOS / GRUB keystroke injection (`hid_type`).
+- **Dual security tiers:** `high_permanent` (`ssh-ed25519` public keys only; passwords and web terminal off) or `gobag_rescue` (Ed25519 keys + salted `PBKDF2-HMAC-SHA256` `admin` password + optional 6–8 digit `smarthands` PIN + offline browser rescue terminal).
+- **90-second transactional `Commit-Confirm`** (`stage_config` / `confirm_config` automatic rollback to `cfg_known_good`) and **10-second `BOOT` anti-theft wipe** (clears NVS keys/settings and the `LittleFS` flight-recorder log; guarded against pins held low at power-up; short `<2.5 s` press opens a 60 s USB re-provisioning window).
 
-## Hardware Pinouts
+### Status line (`WLCINFO?` and BLE `…0003`)
 
-### 1. ESP32-S3 (Hosyond / DevKitC-1 N16R8)
+```text
+fw=dev0004 product=esp32-s3-console version=2026.12.19+dev0004 serial=001122334455 mode=usb_ble sec=high_permanent prov=1 ports=2 mesh=0 pending_confirm=0 log_bytes=0
+```
+
+`prov=1` marks a provisioned board so the browser installer warns before a full flash erase deletes NVS host keys and settings.
+
+## Boards
+
+Primary target: **Hosyond / Espressif ESP32-S3-DevKitC-1 N16R8** (16 MB flash, 8 MB octal PSRAM, dual USB-C ports marked `UART`/`COM` and `OTG`/`USB`), optionally paired with a **3.3 V MAX3232 RS-232 DB9 module** (never power MAX3232 from 5 V). An unshipped ESP32-C5 MAX3232 build target also compiles from the same tree.
+
+### ESP32-S3 N16R8 pinout
 
 | Function | GPIO / Interface | Notes |
 |---|---|---|
-| Onboard RGB Locator LED | `GPIO 48` | WS2812 (`neopixelWrite`); `stealth_led` turns off except `identify` |
-| Physical `BOOT` Button | `GPIO 0` | Active-low; <2.5s = 60s USB unlock, >=10s = NVS + Flight Log wipe |
-| USB-UART0 (Bridge USB-C) | `TX=GPIO 43`, `RX=GPIO 44` | 115200 baud `WLCINFO?` / `WLC_CTL <json>` |
-| Native USB-OTG (OTG USB-C) | `D-=GPIO 19`, `D+=GPIO 20` | `otg_host_vcp`, `device_composite` (CDC-NCM + CDC-ACM), or `device_hid_kvm` |
-| `/dev/ttyS1` (MAX3232 #1) | `TX=GPIO 17`, `RX=GPIO 18` | Optional RTS=`GPIO 15`, CTS=`GPIO 16` when `uart1_hw_flow=true` |
+| Onboard RGB locator LED | `GPIO 48` | WS2812 (`stealth_led` turns it off except during `identify`) |
+| Physical `BOOT` button | `GPIO 0` | Active-low; `<2.5 s` = 60 s USB unlock, `>=10 s` = NVS + log wipe (armed only after 200 ms released after boot) |
+| USB-UART0 (Bridge USB-C) | `TX=GPIO 43`, `RX=GPIO 44` | 115200 baud flashing and `WLCINFO?` / `WLC_CTL <json>` |
+| Native USB-OTG (OTG USB-C) | `D-=GPIO 19`, `D+=GPIO 20` | `otg_host_vcp`, `device_composite`, or `device_hid_kvm` |
+| `/dev/ttyS1` (MAX3232 #1) | `TX=GPIO 17` -> `T1IN`, `RX=GPIO 18` <- `R1OUT` | Optional RTS=`GPIO 15`, CTS=`GPIO 16` when `uart1_hw_flow=true`; DB9 Pin 3/2 + GND Pin 5 (Cisco RJ45 Pin 6/3 + GND 4&5) |
 | `/dev/ttyS2` (MAX3232 #2) | `TX=GPIO 15`, `RX=GPIO 16` | Enabled automatically when `uart1_hw_flow=false` |
 
-### 2. MAX3232 RS-232 to DB9 / Cisco RJ45 Rollover Wiring
+*(For the unshipped ESP32-C5 target: LED `GPIO 27`, `BOOT` `GPIO 28`, USB-Serial-JTAG `GPIO 13/14`, UART1 `TX=GPIO 5` / `RX=GPIO 4`.)*
 
-- Power MAX3232 strictly from **3.3 V** (`3V3` and `GND`) — never 5 V on ESP32 GPIOs.
-- Connect ESP32 `TX` (`GPIO 17` S3 / `GPIO 5` C5) -> MAX3232 `T1IN` -> `T1OUT` -> DB9 Pin 3 (DTE TX) or Cisco RJ45 Pin 6 (`RXD` on target).
-- Connect ESP32 `RX` (`GPIO 18` S3 / `GPIO 4` C5) <- MAX3232 `R1OUT` <- `R1IN` <- DB9 Pin 2 (DTE RX) or Cisco RJ45 Pin 3 (`TXD` on target).
-- Tie `GND` <-> DB9 Pin 5 or Cisco RJ45 Pins 4 & 5.
+## Install
 
-### 3. ESP32-C5 MAX3232 Console Option
+### Browser USB installer and provisioner (recommended)
 
-| Function | GPIO / Interface | Notes |
-|---|---|---|
-| Onboard RGB Locator LED | `GPIO 27` | WS2812 (`neopixelWrite`) |
-| Physical `BOOT` Button | `GPIO 28` | Active-low; <2.5s = 60s USB unlock, >=10s = wipe |
-| USB-Serial-JTAG (`Serial`) | `D-=GPIO 13`, `D+=GPIO 14` | `WLCINFO?` / `WLC_CTL <json>` |
-| `/dev/ttyS1` (MAX3232 UART1) | `TX=GPIO 5`, `RX=GPIO 4` | True hardware BREAK via `uart_write_bytes_with_break` / TX spacing hold |
+Open <https://wlancommander.com/sensors/esp32-s3/flash/> in desktop Chrome or Edge:
 
-## USB-OTG Modes (ESP32-S3)
+1. Connect a USB data cable to the **UART** (or **OTG**) USB-C port, click **Connect & flash**, and install the four partitions (`bootloader.bin` at `0x0`, `partitions.bin` at `0x8000`, `boot_app0.bin` at `0xe000`, `wlc_admin_console.bin` at `0x10000`). The installer rejects non-S3 chips and boards with less than 16 MB flash (`0x18`).
+2. Under **2. Provision & 3-Pack Mesh Wizard**, choose the deployment mode, OTG role, security tier and Ed25519 public key, click **Connect WebSerial & Provision Node**, and save the `.wlc-console.json` bundle or scan the pairing QR code in the WLAN Commander app.
 
-- **`otg_host_vcp` (Zero-Solder Easy Option):** USB-OTG Host with USB Hub support (`CONFIG_USB_HOST_HUBS_SUPPORTED=y`). Supports CDC-ACM, FTDI (`0x0403`), Silicon Labs CP210x (`0x10C4`), WCH CH34x (`0x1A86`), and Prolific PL2303 (`0x067B`) exposed dynamically as `/dev/ttyUSB0`..`/dev/ttyUSB7`. Claims Bulk IN/OUT pipes only (2 host channels per port) so 3+ cables fit comfortably inside ESP32-S3's 8-channel DWC2 controller.
-- **`device_composite` (iOS / Android / Laptop Wired USB-C):** TinyUSB `CDC-NCM` Ethernet (`198.18.42.1/24`, DHCP pool `198.18.42.2..10`) + `CDC-ACM` Serial (`5 IN` endpoints total). Delays `tud_network_link_state(0, true)` until `esp_netif` and DHCP server are live to eliminate the iOS DHCP link-state race.
-- **`device_hid_kvm`:** `USBHIDKeyboard` + `CDC-ACM` for Crash-Cart BIOS/GRUB keystroke injection (`hid_type`).
+Android phones can also provision a flashed board over a USB-C cable (**Devices › + › Console › Set up a new console**). Full setup, app, PCAPAI and SSH usage: <https://wlancommander.com/guides/serial-console/>.
 
-## SSHv2 Contracts
+## Build
 
-- **KEX / Auth / Cipher:** `curve25519-sha256`, `curve25519-sha256@libssh.org`, `ssh-ed25519`, `chacha20-poly1305@openssh.com`, `aes256-ctr`, `aes128-ctr`, `hmac-sha2-256`, `publickey`, `password` (Go-Bag only), RFC 4335 `break` (`~B`), interactive `shell` (`Ctrl-]` local menu).
-- **`exec` Contracts:**
-  1. `/proc/sys/kernel/hostname` or `wlc-identity-probe` -> `hostname:`, `boot-id:`, `model:`, `serial:`, `firmware:`
-  2. `/etc/wlan-commander-release` -> `WC_PRODUCT`, `WC_VERSION`, `WC_COMMIT`
-  3. `picocom --baud <baud> -- '<path>'` -> sets baud and bridges SSH channel directly to serial port
-  4. `wlc-console-ctl '<json>'` -> dispatches unified JSON-RPC control plane
+Requires [Arduino CLI](https://arduino.github.io/arduino-cli/), `esp32:esp32@3.3.11` and `NimBLE-Arduino@2.5.1`.
 
-## BLE Framing (`WLC-BLE-FRAG-v1`)
-
-Messages on the console (`…-0002`) and control (`…-0004`) characteristics may be longer than one ATT PDU (`ATT_MTU - 3` bytes), in both directions. A message that fits and does not start with `0xFE` is sent as it is, so short JSON messages are unchanged. Anything else is split into fragments:
-
-| Bytes | Field |
-|---|---|
-| 0 | `0xFE` marker |
-| 1 | message id (same in every fragment of one message) |
-| 2–3 | fragment index, big-endian, from 0 |
-| 4–5 | fragment count, big-endian, ≥ 1 |
-| 6… | payload, ≥ 1 byte |
-
-Fragments arrive in order; a receiver drops a message on any gap, and index 0 always starts a new one. The board reassembles control messages up to 4096 bytes and console messages up to 2048, keeps a partial message for 10 s, and answers a malformed control fragment with `{"ok":false,"error":"ble_fragment_invalid"}`. The status characteristic (`…-0003`) is not framed. Implementation and tests: `wlc_ble_frag.{h,cpp}`, `test_ble_fragmentation`.
-
-## Status Line
-
-`WLCINFO?` over USB, the BLE status characteristic (`…-0003`) and `info`'s `status_line` all carry one line of space-separated `key=value` tokens:
-
-```
-fw=dev0003 product=esp32-s3-console version=2026.12.19+dev0003 serial=7c4fad23367c mode=usb_ble sec=high_permanent prov=1 ports=2 mesh=0 pending_confirm=0 log_bytes=0
-```
-
-`prov` is `1` once the board is provisioned and `0` before. A full install erases NVS, which holds the board's authorized keys, SSH host key and settings, so a flasher can read `prov=1` and warn before it does. Readers must ignore keys they do not know; new keys may be added anywhere in the line.
-
-## Building & Testing
-
-```bash
-# Build ESP32-S3 (16MB + OPI PSRAM)
-arduino-cli compile \
-  --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
-  --build-property "build.partitions=large_spiffs_16MB" \
-  --build-property 'compiler.cpp.extra_flags=-DWLC_FW_GIT="dev0001"' \
-  --output-dir /tmp/wlc-s3-console-build \
-  firmware/wlc_admin_console
-
-# Build ESP32-C5
-arduino-cli compile \
-  --fqbn "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,CDCOnBoot=cdc" \
-  --build-property 'compiler.cpp.extra_flags=-DWLC_FW_GIT="dev0001"' \
-  --output-dir /tmp/wlc-c5-console-build \
-  firmware/wlc_admin_console
-
-# Or build both via helper script:
+```sh
+# Build ESP32-S3 (16 MB flash + OPI PSRAM) and/or ESP32-C5 via helper script:
+./firmware/wlc_admin_console/build.sh s3
 ./firmware/wlc_admin_console/build.sh all
 
-# Run host unit + real OpenSSH integration tests on macOS:
+# Run host unit + real OpenSSH integration tests (on an owned build/test machine):
 ./tests/host_console_tests/run_tests.sh
 ```
+
+Note: `build.sh` does not yet set `-fmacro-prefix-map=$HOME=...` with a private `ARDUINO_BUILD_CACHE_PATH`; add those flags (as in the C5 sniffer release script) before cutting a clean binary that omits build-host library paths.
+
+## State and what was tested on real hardware
+
+**State:** Beta (`2026.12.19+dev0004`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0004/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
+
+*(An open branch, `feature/console-auto-baud`, contains work-in-progress serial line-speed detection and is not merged or reviewed.)*
+
+- **Tested on real ESP32-S3 N16R8 hardware:**
+  - Bluetooth LE from an Android phone: provisioning/settings changes, port settings, flight-recorder log, and reaching a live server console login prompt.
+  - Wired USB-C (`device_composite` CDC-NCM), SSH at `198.18.42.1` from a computer.
+  - Rescue SoftAP hotspot, SSH at `192.168.4.1` from a computer.
+  - Boot-button power-up hold guard (`WLC_BOOT_HELD_AT_POWERUP`) and `prov=0/1` status reporting.
+- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 295/295 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
+- **Never tried on real hardware:**
+  - iPhone and iPad app connection against a physical console board.
+  - Joining an existing 2.4 GHz Wi-Fi LAN (`lan_oob`) and 802.1X EAP authentication.
+  - Multi-board ESP-NOW linked mesh (`mesh`).
+  - USB-OTG Host VCP mode (`otg_host_vcp`) with real USB-to-serial cables or USB hubs.
+  - Crash-cart USB HID keyboard injection (`device_hid_kvm`).
+  - PCAPAI connected directly to a physical board (tested against the host-compiled SSH server only).
+  - The ESP32-C5 MAX3232 console build target.
+
+## Licence
+
+**MIT** — see [`LICENSE`](../../LICENSE).

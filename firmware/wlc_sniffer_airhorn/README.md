@@ -1,92 +1,94 @@
-# Experimental C5 RF generator
+# C5 all-in-one (`firmware/wlc_sniffer_airhorn`)
 
-This separate GPL variant combines WLAN Commander's sniffer, ESP-SDR snapshots,
-and Espressif's non-signaling RF transmitter. It is a Mac bench experiment for
-AirHORN's single-channel, traverse and pulse workflows. The Mac bench verified
-2.4 GHz and all nine permitted 5 GHz packet/tone outputs. Pulse timing, explicit
-stop and host-loss cessation were observed on channels 1 and 36. Calibrated power
-and duty-cycle equivalence remain unverified; this is not a complete replacement.
-The original sniffer, SDR source tree and Pi SDR board are separate.
+Experimental ESP-IDF firmware for screenless 8 MB ESP32-C5 boards combining Bluetooth LE Wi-Fi scanning, USB spectrum sweeps (ESP-SDR), and signed-approval bench RF test modes.
 
-## USB control
+## What it does
 
-The continuous packet call runs in a separate task so USB commands and finite
-stop deadlines remain responsive. Generator mode exclusively owns the radio.
-Entry refuses active or pending BLE capture and FTM. It replies `OK REBOOT`, sets
-a one-shot RTC request and reboots directly into raw PHY mode, without starting
-normal Wi-Fi/BLE. The request is consumed before PHY initialization. No transmit
-starts until a separate TX command arrives. Hot Wi-Fi teardown did not produce
-measurable packets on the test board. Spectrum and generation cannot run together.
-Release stops RF, replies `OK REBOOT` and uses a full RTC watchdog reset to restore
-idle Wi-Fi/BLE. The host reconnects across both resets. SDK software restart from
-raw PHY mode left this board in ROM and is not used for generator exit.
+- **Wi-Fi scanning over Bluetooth LE:** incorporates the idle-boot BLE sniffer and Passpoint ANQP engine generated from `firmware/wlc_sniffer/wlc_sniffer.ino` (`prepare_sources.py`). Does **not** include the IEEE 802.15.4 Zigbee / Thread listener.
+- **USB spectrum snapshots (`MODE SPECTRUM`):** 2.4 and 5 GHz FFT spectrum sweeps over USB using ESPARGOS `esp-sdr` (up to 512 bins at 80 MS/s; levels are relative and uncalibrated; no 6 GHz).
+- **Approval-gated bench RF generator (`MODE GENERATOR`):** exclusive raw-PHY mode for 20 MHz 6 Mb/s OFDM packet bursts and narrow CW tones on non-DFS channels (`1–11`, `36–48`, `149–165`), duration `1–30,000` ms, backoff `0–80` quarter-dB steps (default `80` = 20 dB attenuation, uncalibrated). Requires a signed per-device approval and an active 5-second host `PING` / command lease; losing the lease or sending `RELEASE` triggers a full RTC watchdog reset back to idle Wi-Fi / BLE.
 
-| Command | Behavior |
+### USB control commands
+
+| Command | Behaviour |
 |---|---|
-| `MODE?`, `WLCINFO?` | Mode and board identity |
-| `MODE GENERATOR` | Reboot into exclusive RF-test mode |
-| `TXINFO?` | JSON state, remaining time and limits |
-| `TX PACKET channel backoff duration_ms` | Repeated 6 Mb/s OFDM packets; 20 MHz configuration |
-| `TX CW channel backoff duration_ms` | Narrow diagnostic tone |
-| `TXSTOP` | Stop and remain in generator mode |
-| `PING` | Renew host lease |
-| `RELEASE`, `MODE SNIFFER` | Stop and reboot to idle sniffer/BLE |
-| `MODE SPECTRUM` | Existing SDR snapshots; refused in generator mode |
+| `MODE?`, `WLCINFO?` | Current mode and board/firmware identity |
+| `MODE SPECTRUM` | USB spectrum snapshots (refused while in generator mode) |
+| `MODE GENERATOR` | Reply `OK REBOOT` and reboot into exclusive raw-PHY RF-test mode (refused if BLE capture or FTM is active) |
+| `TXINFO?` | JSON generator state, remaining session budget and limits |
+| `TX PACKET channel backoff duration_ms` | Repeated 6 Mb/s OFDM packets (20 MHz) |
+| `TX CW channel backoff duration_ms` | Narrow diagnostic CW tone |
+| `TXSTOP` | Stop active transmission and stay in generator mode |
+| `PING` | Renew the 5-second host generator lease (read-only queries do not renew it) |
+| `RELEASE`, `MODE SNIFFER` | Stop RF and reboot via RTC watchdog into idle BLE sniffer mode |
 
-Allowed bench channels are 1–11 and 36, 40, 44, 48, 149, 153, 157, 161, 165.
-DFS channels are excluded. Duration is 1–30,000 ms. Backoff is 0–80 in quarter-dB
-units; start at 80 (20 dB attenuation). It is not calibrated absolute dBm.
-Five seconds without an accepted transmit command or explicit `PING` stops RF and reboots to idle. Read-only `MODE?`, `WLCINFO?`, `TXINFO?`, capability queries and invalid requests do not renew the generator lease. Owner tools send `PING` separately from status queries. A separate 50 ms
-esp_timer task reboots after a deadline plus 100 ms grace if a PHY call blocks
-normal-loop stopping. It requires working scheduling and interrupts; physical
-cessation still requires independent measurement.
+## Boards
 
-CW is not AirHORN's channel-wide raw RF energy waveform. The measured channel 1
-packet signal spans about 16.3 MHz; calibrated power and duty-cycle equivalence
-remain unverified. Normal explicit stop and host-loss cessation were observed;
-the software fallback was not tested with an injected PHY stall. Host tools
-implement single channel, 5/30-second traversal and finite pulses; see the
-[bench tools](../../tools/c5-airhorn/README.md) and
-[measured results](../../Architecture-Documentation/esp-airhorn-feasibility.md).
+- **Screenless ESP32-C5 boards with 8 MB flash** (such as the Seeed Studio XIAO ESP32-C5).
+- **4 MB boards are not supported** and are rejected by the browser installer (`required_flash_bytes: 8388608` in [`experimental.json`](../../experimental.json); use **[C5 sniffer](../wlc_sniffer/README.md)** on 4 MB hardware).
+- Touchscreen C5 boards need **[C5 touch](../c5_touch/README.md)** instead.
 
-## Reproduce the build
+## Install
 
-Pins are in dependency-lock.json: IDF 5.5.5, Arduino 3.3.11, NimBLE 2.5.1 and
-ESP-SDR 550fadea4d00a9e26ce921c5832167becb3dc20c. Use a private SDK copy.
-The RF archive has 44,656 bytes of scratch BSS. prepare_rf_archive.py renames
-seven pinned BSS sections in that copy; rf_buffers.ld places them at 0x40820000
-in the existing reserved bank. Code, symbols, relocations and sizes are preserved.
-This bank is shared exclusively with the packet pool; entry clears its first
-64 KiB. Never patch the SDK used by the other SDR chat.
+### Browser USB installer or Unified Linux sensor
 
-From the repository root with fresh dependencies and sdkconfig:
+- **Desktop Chrome or Edge:** open <https://wlancommander.com/sensors/esp32-c5/flash/>, keep the default **C5 all-in-one** selection, and click **Connect & flash**.
+- **Unified Linux sensor (from any phone browser):** plug the 8 MB C5 board into the sensor's USB port, sign in as owner, and open **Device › ESP32 firmware** (backs up the full 8 MiB flash twice before writing and verifies every region).
 
-```bash
+*Updating from a build older than `2026.12.23`:* older images on chip revision 1.0 could hang when `esptool` requested download mode. If the board hangs one last time while starting this update, hold **BOOT**, tap **RESET**, release **BOOT**, and flash again.
+
+### Manual first install (`esptool`)
+
+Download and verify `c5-all-in-one-image.zip` from the [`c5-all-in-one-2026.12.23` release](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/c5-all-in-one-2026.12.23), then write all four regions (leave full-flash erase off to retain NVS device approval):
+
+```sh
+python3 -m esptool --chip esp32c5 --port /dev/cu.usbmodemXXXX \
+  --before no-reset --after watchdog-reset write-flash \
+  --flash-mode dio --flash-freq 80m --flash-size 4MB \
+  0x2000  bootloader.bin \
+  0x8000  partition-table.bin \
+  0xe000  ota_data_initial.bin \
+  0x10000 wlc_sniffer_sdr.bin
+```
+
+## Build
+
+Dependency commits and file digests are pinned in [`dependency-lock.json`](dependency-lock.json) (ESP-IDF 5.5.5, Arduino 3.3.11, NimBLE 2.5.1, ESP-DSP, and ESPARGOS `esp-sdr` `550fadea4d00a9e26ce921c5832167becb3dc20c`), and the complete corresponding source archive `c5-all-in-one-source.tar.xz` is attached to each release.
+
+Use an isolated private SDK copy (`prepare_rf_archive.py` renames seven BSS scratch sections in `librftest.a` so `rf_buffers.ld` places them in the shared reserved SRAM bank at `0x40820000`). From the repository root on an owned Linux or macOS build machine:
+
+```sh
 python3 firmware/wlc_sniffer_airhorn/fetch_dependencies.py --output /tmp/wlc-airhorn-deps
 export IDF_TOOLS_PATH=/tmp/wlc-airhorn-idf-tools
 /tmp/wlc-airhorn-deps/idf/install.sh esp32c5
 . /tmp/wlc-airhorn-deps/idf/export.sh
-python3 firmware/wlc_sniffer_airhorn/prepare_rf_archive.py --archive "$IDF_PATH/components/esp_phy/lib/esp32c5/librftest.a" --tool-prefix riscv32-esp-elf-
+python3 firmware/wlc_sniffer_airhorn/prepare_rf_archive.py \
+  --archive "$IDF_PATH/components/esp_phy/lib/esp32c5/librftest.a" \
+  --tool-prefix riscv32-esp-elf-
 cd firmware/wlc_sniffer_airhorn
 idf.py -B /tmp/wlc-airhorn-build -DIDF_TARGET=esp32c5 -DWLC_DEPS_DIR=/tmp/wlc-airhorn-deps build
-python3 check_build.py --build /tmp/wlc-airhorn-build --config sdkconfig
+python3 check_build.py --build /tmp/wlc-airhorn-build --config /tmp/wlc-airhorn-build/sdkconfig
 ```
 
-The checker verifies RF scratch address/type/size, 128 KiB heap exclusion, SRAM
-section ends, adctrig, SDK configuration and image size. The first tested image had
-928 bytes of static SRAM margin; the November 26 release and the December 22 builds have 424. The portal lease-fix build has a 1,257,568-byte application; the earlier RF bench image had 1,257,472 bytes. Their hardware evidence is recorded separately. Preserve the
-combined-build-report.json, generated source manifest and sdkconfig. The filename
-remains wlc_sniffer_sdr.bin for build compatibility. Scripts do not flash hardware.
+`check_build.py` verifies RF scratch placement, 128 KiB heap exclusion, SRAM margins (424 bytes static margin in `2026.12.23`), `adctrig`, SDK settings and binary size (`wlc_sniffer_sdr.bin`). Never use GitHub Actions.
 
-```bash
-python3 -m unittest discover -s scripts/tests -p 'test_c5_airhorn.py' -v
-python3 -m unittest discover -s scripts/tests -p 'test_c5_sdr*.py' -v
-```
+## State and what was tested on real hardware
 
-Images built before 2026-12-22 hang when esptool asks for the flash loader over USB on chip revision 1.0,
-and need BOOT plus RESET. The cause, the fix and the spectrum speed-up of the same date are in the
-notes for the spectrum-only image, `firmware/wlc_sniffer_sdr/README.md` in the WLAN Commander repository.
+**State:** Experimental (`2026.12.23`), published in [`experimental.json`](../../experimental.json), on the [GitHub prerelease `c5-all-in-one-2026.12.23`](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/c5-all-in-one-2026.12.23), and on `wlancommander.com` (default option in the C5 browser installer).
 
-Before flashing, identify the board and preserve two matching independent complete
-flash backups outside /tmp. Verify full restoration after testing. Bench evidence
-is in out/c5-airhorn; receiver baselines are not C5 transmit proof. This variant is experimental. The sensor C5 integration supplies grouped Spectrum and finite RF-test webpages; native iPhone spectrum needs the helper that also accepts `airhorn-dev`. RF controls use an independent authenticated operator lease and identity-keyed USB ownership.
+- **Tested on December 23, 2026 (`2026.12.23`):** one 8 MB screenless ESP32-C5 board (chip revision 1.0) driven by USB and BLE scripts on a Mac (no phone):
+  - All four published flash regions written with post-write digest verification.
+  - USB download-mode entry succeeded 10 of 10 times without BOOT or RESET.
+  - Complete USB spectrum sweeps at 80 MS/s on 2.4 and 5 GHz (~313 spectra/s on 2.4 GHz and ~318/s on 5 GHz at 256 bins; ~166/s and ~176/s at 512 bins).
+  - Four rounds of USB spectrum followed by BLE Wi-Fi capture (4/4 passed).
+  - 5 minutes of continuous 2.4 / 5 GHz Wi-Fi capture over BLE (~28,300 frames, no gap over 1 s, 183 frames / 0.6% dropped by a full queue).
+- **Tested on earlier builds:** November 27 BLE AP/client scan and Stop on channels 6 and 36 with Pixel 6 Pro / Android 16 / app build 170 on the `2026.11.26` build; October 16-board flash check; earlier Mac bench observation of 2.4 GHz and nine non-DFS 5 GHz packet/CW outputs plus explicit stop and 5 s lease-loss cessation on channels 1 and 36.
+- **Not tested with `2026.12.23`:** a phone or the WLAN Commander app, any RF transmission (`MODE GENERATOR`), 802.11mc FTM ranging, BLE reconnect loops, runs longer than 5 minutes, or a second board. Across all builds, calibrated transmit power (dBm), AirHORN duty-cycle equivalence, and the 50 ms `esp_timer` fallback under an injected PHY hang have never been verified.
+
+See [`docs/experimental-c5.md`](../../docs/experimental-c5.md) and [`docs/hardware-measurements.md`](../../docs/hardware-measurements.md) for full details.
+
+## Licence
+
+**GPL-3.0-or-later** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+This combined binary (`wlc_sniffer_sdr.bin`) integrates ESPARGOS [`esp-sdr`](https://github.com/ESPARGOS/esp-sdr) (GPL-3.0) with generated code from the MIT `wlc_sniffer` sketch and pinned Apache-2.0 / LGPL-2.1 SDK libraries (`esp-dsp`, `NimBLE-Arduino`, `arduino-esp32`, `esp-idf`). Complete corresponding source (`c5-all-in-one-source.tar.xz`) is published alongside every binary release.
