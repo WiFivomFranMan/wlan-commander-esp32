@@ -1,127 +1,70 @@
-# WLAN Commander — ESP32-C5 sniffer
+# WLAN Commander — ESP32 firmware
 
-Firmware that turns an ESP32-C5 devkit into a 2.4 / 5 GHz management-frame sensor for
-[WLAN Commander](https://wlancommander.com/), talking to the app over Bluetooth LE.
+Firmware for the ESP32 boards used with [WLAN Commander](https://wlancommander.com/): three Wi-Fi and spectrum firmwares for **ESP32-C5**, and one serial console firmware for **ESP32-S3**.
 
-**Flash it from a browser: <https://wlancommander.com/sensors/esp32-c5/flash/>**
-(desktop Chrome or Edge — Web Serial exists nowhere else.)
+## Which firmware do I need?
 
-Current guide: https://wlancommander.com/sensors/esp32-c5/
+| Firmware | Board and flash | What it does | How to install | State and what was tried | Licence |
+|---|---|---|---|---|---|
+| **[C5 sniffer](#c5-sniffer)**<br>[`firmware/wlc_sniffer/`](firmware/wlc_sniffer/) | Screenless ESP32-C5, 4 or 8 MB (Seeed XIAO ESP32-C5, M5Stack Stamp-C5) | 2.4 / 5 GHz Wi-Fi management and control capture plus Passpoint ANQP over Bluetooth LE, and receive-only Zigbee / Thread listening (802.15.4 ch 11–26) | [C5 USB installer](https://wlancommander.com/sensors/esp32-c5/flash/) (pick **C5 sniffer**) or `esptool` | **Stable** (`2026.12.23+ba478e1`). Dec 23 build checked on one 8 MB C5 from a Mac (12 min Wi-Fi BLE + 10 min ch 25 listen); earlier rx5 BLE tested with Android phones; Dec 23 build not yet checked on a phone or 4 MB board | MIT ([`LICENSE`](LICENSE)) |
+| **[C5 all-in-one](#c5-all-in-one)**<br>[`firmware/wlc_sniffer_airhorn/`](firmware/wlc_sniffer_airhorn/) | Screenless ESP32-C5, 8 MB only | Wi-Fi scanning over Bluetooth LE, USB spectrum sweeps (ESP-SDR), and signed-approval RF test tools. No Zigbee or Thread | [C5 USB installer](https://wlancommander.com/sensors/esp32-c5/flash/) (default) or Unified sensor **Device › ESP32 firmware** | **Experimental** (`2026.12.23`). Dec 23 build checked on one 8 MB C5 from a Mac (10/10 download mode, 2.4 / 5 GHz spectrum, 5 min Wi-Fi BLE); not checked with a phone, RF transmit, or FTM ranging | GPL-3.0-or-later ([`LICENSE`](firmware/wlc_sniffer_airhorn/LICENSE)) |
+| **[C5 touch](#c5-touch)**<br>[`firmware/c5_touch/`](firmware/c5_touch/) | Waveshare ESP32-C5-Touch-LCD-2.8 (32 MB) or 1.69 (16 MB) | On-screen Wi-Fi scan, clients, Passpoint, spectrum and approval-gated RF tools, plus Bluetooth LE capture (`wlc_touch` launcher + `wlc_sensor` engine) | [C5 USB installer](https://wlancommander.com/sensors/esp32-c5/flash/) (pick 2.8" or 1.69") | **Experimental** (`2026.11.26` sensor + Oct 28 launcher). 1.69" flashed and checked with Pixel 6 Pro BLE scan/Stop and framebuffer; 2.8" Nov 26 sensor slot has build checks only | `wlc_sensor`: GPL-3.0-or-later; `wlc_touch`: MIT + Apache-2.0 / BSD |
+| **[S3 console](#s3-console)**<br>[`firmware/wlc_admin_console/`](firmware/wlc_admin_console/) | Hosyond / DevKitC-1 ESP32-S3 N16R8 (16 MB flash, 8 MB OPI PSRAM) + MAX3232 or USB serial cable | Out-of-band RS-232 and USB serial console over Bluetooth LE, USB-C Ethernet (`198.18.42.1`), SoftAP hotspot, Wi-Fi, or linked boards. Not a Wi-Fi sniffer | [S3 USB installer & provisioner](https://wlancommander.com/sensors/esp32-s3/flash/) | **Beta** (`2026.12.19+dev0004`, live on website; no GitHub release yet). Tried on one S3 board via Android BLE, USB-C SSH, and hotspot SSH; iPhone app, LAN Wi-Fi / 802.1X, mesh, USB serial cables and HID mode untested on hardware | MIT ([`LICENSE`](LICENSE)) |
 
-The old GitHub Pages guide redirects to the current site. Firmware, manifest and OTA URLs
-remain available for existing devices and integrations.
+Browser installers need desktop Chrome or Edge (Web Serial) and a USB data cable. Photos, printable cases and wiring diagrams are on the [ESP32-C5 guide](https://wlancommander.com/sensors/esp32-c5/) and the [ESP32-S3 serial console guide](https://wlancommander.com/sensors/esp32-s3/).
 
-## Current firmware channels
+---
 
-| Channel / model | Firmware | Use |
-|---|---|---|
-| Experimental screenless C5 · 8 MB | WLAN Commander C5 All-in-One 2026.12.23 | Browser default: Wi-Fi scanning over Bluetooth, USB spectrum, approved RF tools. No Zigbee or Thread |
-| Touch-LCD-2.8 · 32 MB | October 28 launcher + November 26 sensor | HS2.0 Passpoint, finite radar repeat and one-tap attenuation presets |
-| Touch-LCD-1.69 · 16 MB | October 28 launcher + November 26 sensor | Same features; basic BLE scan/Stop observed on one board; full QA pending |
-| Stable screenless C5 sniffer · 4/8 MB | `2026.12.23+ba478e1` | Wi-Fi scanning over Bluetooth, plus listening for Zigbee and Thread; explicit browser option |
+## C5 sniffer
 
-[November 26 touchscreen prerelease, image ZIPs, signatures and complete source](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/c5-touch-2026.11.26-9b539ed).
+Small Arduino / NimBLE firmware for screenless 4 MB and 8 MB ESP32-C5 boards. It boots idle (`run=0`), streams 2.4 / 5 GHz management and control frames in radiotap format over Bluetooth LE when started by the app, queries Passpoint ANQP when enabled, and is the only C5 image that listens for Zigbee and Thread (IEEE 802.15.4, channels 11–26, receive-only). Boards still on September firmware (`2026.09.07+1876915`) should update so capture does not stall after a few minutes.
 
-The December 23 screenless all-in-one replaces the November 26 build. USB spectrum is faster (about 313 spectra per second instead of 207 at 256 bins, 166 instead of 130 at 512 bins, on 2.4 GHz), and the board no longer hangs when a flashing program asks for download mode. A board still running an older all-in-one can hang one last time while taking this update: hold BOOT, tap RESET, and flash. It has no Zigbee or Thread listening. December 23 check on one 8 MB board, driven by a computer with no phone: flashing the exact published files with every region's digest verified after writing, 10 of 10 entries to download mode, complete USB spectrum sweeps on 2.4 and 5 GHz, four rounds of spectrum followed by Wi-Fi capture over Bluetooth, and five minutes of continuous Wi-Fi capture over Bluetooth. Not checked with this build: a phone or the app, the RF tools, ranging, reconnects, runs longer than five minutes, or a second board. Touchscreen images are unchanged.
+- Firmware guide, install and build: [`firmware/wlc_sniffer/README.md`](firmware/wlc_sniffer/README.md)
+- Wire protocol and status fields: [`docs/c5-ble-protocol.md`](docs/c5-ble-protocol.md)
 
-November 26 bundles retain the October 28 launcher and boot regions and replace the sensor slots with the rx5 BLE forwarding fix and product/version identity. The November 26 all-in-one was rebuilt too and has since been replaced by the December 23 build. November 27 limited hardware checks: one 8 MB screenless board and one Touch-LCD-1.69 board flashed the exact published regions with independent readback verification. Pixel 6 Pro / Android 16 / app build 170 received BLE AP/client results on channels 6 and 36 and stopped both boards; USB status independently confirmed Stop. The 1.69 launcher framebuffer and software Sensor navigation were checked. These observations do not qualify physical touch, RF tools, ranging, sustained operation, reconnect or combined-device topologies. The 2.8-inch November sensor slot remains hardware QA pending.
-[Current installation and qualification](docs/experimental-c5.md) ·
-[Touchscreen source](firmware/c5_touch/) · [Publication runbook](docs/publishing.md).
+## C5 all-in-one
 
-The all-in-one remains experimental and GPL-3.0-or-later. Earlier images had sixteen screenless-board flash checks and 2.8-inch launcher screenshot/tap checks. Those historical results do not qualify the new November 26 sensor binaries. The 1.69-inch has the limited November 27 observations above; full qualification is pending. The web installer supports ESP32-C5 only, checks flash capacity and hashes, and uses model-specific layouts. Download both corresponding-source archives to rebuild touchscreen applications with the exact shared SDK dependencies. No GitHub Actions are used.
+Experimental ESP-IDF image for screenless 8 MB ESP32-C5 boards combining the BLE Wi-Fi sniffer, USB spectrum snapshots (ESP-SDR, 2.4 and 5 GHz, relative uncalibrated levels), and signed-approval bench RF test modes. It does not fit 4 MB boards and does not include the Zigbee / Thread listener.
 
-Touchscreen Passpoint matches the WFA HS2.0 vendor IE by default. Enable **Include Interworking-only** for 802.11u Interworking advertisements. An advertised IE is not proof of successful service authentication. AirHORN requires a signed device approval and per-session shielding acknowledgement.
+- Firmware guide, USB commands and reproducible build: [`firmware/wlc_sniffer_airhorn/README.md`](firmware/wlc_sniffer_airhorn/README.md)
+- Release history and hardware checks: [`docs/experimental-c5.md`](docs/experimental-c5.md)
 
-The stable sniffer was updated on December 23, 2026 to `2026.12.23+ba478e1`. It can now also listen for Zigbee and Thread networks (IEEE 802.15.4, channels 11 to 26), which needs WLAN Commander build 186 or later. The board has one 2.4 GHz radio, so Wi-Fi scanning stops while it listens. The listener is built to receive only.
+## C5 touch
 
-December 23 check on one 8 MB board (chip revision 1.0), driven by a computer with no phone: the exact four published files were flashed and read back identical; 12 minutes of Wi-Fi scanning over Bluetooth on 2.4 and 5 GHz captured about 51,700 frames with none dropped by a full queue and no gap over 1 second; 10 minutes of listening on channel 25 received 914 frames from 8 nearby networks with none dropped and no radio errors; listening stopped by itself after the Bluetooth link closed; Wi-Fi scanning then started again on both bands without unplugging the board. Not checked with this build: a phone or the app, a known Thread network, a 4 MB board, a second board, a second receiver to confirm that the board sends nothing while it listens, or how many Zigbee and Thread frames it misses while Bluetooth shares the radio.
+Experimental dual-partition ESP-IDF firmware for the Waveshare ESP32-C5-Touch-LCD-2.8 (32 MB, 240×320) and Touch-LCD-1.69 (16 MB, 240×280): a touchscreen launcher in `ota_0` (`wlc_touch.bin`) paired with a combined BLE sniffer, local spectrum and approval-gated RF engine in `ota_1` (`wlc_sensor.bin`). Do not flash a screenless image onto a display board or mix the 2.8-inch and 1.69-inch layouts.
 
-Boards still running September firmware (`2026.09.07+1876915`) should be reflashed: after a few minutes of capture they stop forwarding frames to the phone. The WLAN Commander app says so on the board's device page. Earlier files stay published at their original paths. Stable files: `manifest.json`, `ota.json`, `firmware/2026.12.23+ba478e1/`, source `wlc_sniffer.ino` + `wlc_rx_contract.h` + `wlc_ieee802154.h`.
+- Firmware guide, partition offsets and build: [`firmware/c5_touch/README.md`](firmware/c5_touch/README.md)
+- Sensor partition commands and checks: [`firmware/c5_touch/firmware/wlc_sensor/README.md`](firmware/c5_touch/firmware/wlc_sensor/README.md)
 
-## What it does
+## S3 console
 
-Promiscuous capture on 2.4 and 5 GHz at 20 or 40 MHz. Every management and control frame is
-wrapped in a synthesized radiotap header and streamed to the phone as a BLE GATT notification,
-where the app parses it like any other capture source.
+Out-of-band serial console server (`wlc_admin_console`) for 16 MB ESP32-S3 N16R8 boards (with an unshipped ESP32-C5 UART build target). Unprovisioned boards boot with Wi-Fi completely off; once set up over USB, they bridge RS-232 (MAX3232) or USB serial ports to the WLAN Commander app over Bluetooth LE and to SSHv2 (`ssh-ed25519`) over wired USB-C CDC-NCM, a rescue SoftAP, or Wi-Fi.
 
-It also sends GAS/ANQP queries to Passpoint APs and captures the replies — the same
-pre-association query a phone makes before joining a hotspot. That is what fills in NAI realms,
-roaming consortiums, domains and venue names.
+- Firmware guide, pinouts, SSH/BLE contracts and host tests: [`firmware/wlc_admin_console/README.md`](firmware/wlc_admin_console/README.md)
+- Setup and connection walkthrough: <https://wlancommander.com/guides/serial-console/>
 
-**It boots idle.** No promiscuous mode, no hopping, no transmission — BLE advertising only —
-until the app sends `0x04 SET_RUN 1`. Subscribing to the frame characteristic starts nothing.
-If the phone goes away for 15 seconds the board stops itself, so a crash, a flat battery or
-walking out of range leaves nothing running.
+---
 
-ANQP querying is off by default and additionally requires `run=1`: `run=0` means no
-transmission under any setting.
+## Licences and complete corresponding source
 
-## Which board
+MIT and GPL-3.0-or-later code live side by side in this repository in separate directories and separate compiled binaries. The WLAN Commander mobile apps and shared Rust core are not open source and do not link `esp-sdr` or any GPL firmware code.
 
-Any ESP32-C5 devkit with a USB data connection works. Two worth naming:
+| Binary or bundle | Source folder | Licence | Corresponding source |
+|---|---|---|---|
+| `wlc_sniffer.ino.bin` (**C5 sniffer**) | [`firmware/wlc_sniffer/`](firmware/wlc_sniffer/) | **MIT** — [`LICENSE`](LICENSE) (includes MIT lineage credit to CodeHedge's `ESP32DualBandWardriver`) | This folder plus `wlc-sniffer-<version>-source.tar.xz` on each [`c5-sniffer-*` release](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases) |
+| `wlc_admin_console.bin` (**S3 console**) | [`firmware/wlc_admin_console/`](firmware/wlc_admin_console/) | **MIT** — [`LICENSE`](LICENSE) | This folder (`firmware/wlc_admin_console/` and `tests/host_console_tests/`) |
+| `wlc_sniffer_sdr.bin` (**C5 all-in-one**) | [`firmware/wlc_sniffer_airhorn/`](firmware/wlc_sniffer_airhorn/) | **GPL-3.0-or-later** — [`LICENSE`](firmware/wlc_sniffer_airhorn/LICENSE), [`NOTICE`](firmware/wlc_sniffer_airhorn/NOTICE) | Complete corresponding source (this folder, generated inclusion of `wlc_sniffer.ino`, `sdkconfig`, build scripts, and pinned ESP-IDF, Arduino-ESP32, NimBLE-Arduino, ESPARGOS `esp-sdr` and `esp-dsp` trees) is published as `c5-all-in-one-source.tar.xz` in [`experimental.json`](experimental.json) and on each `c5-all-in-one-*` GitHub release |
+| `wlc_sensor.bin` (**C5 touch**, `ota_1` slot) | [`firmware/c5_touch/firmware/wlc_sensor/`](firmware/c5_touch/firmware/wlc_sensor/) | **GPL-3.0-or-later** — [`LICENSE`](firmware/c5_touch/firmware/wlc_sensor/LICENSE), [`NOTICE`](firmware/c5_touch/firmware/wlc_sensor/NOTICE) | Complete corresponding source is published across `c5-touch-source.tar.xz` plus the shared pinned SDK archive `c5-all-in-one-source.tar.xz` named in [`touchscreen.json`](touchscreen.json) and on each `c5-touch-*` GitHub release |
+| `wlc_touch.bin` (**C5 touch**, `ota_0` launcher) | [`firmware/c5_touch/firmware/wlc_touch/`](firmware/c5_touch/firmware/wlc_touch/), [`components/`](firmware/c5_touch/components/), [`third_party/`](firmware/c5_touch/third_party/) | **MIT** project code + **Apache-2.0 / MIT / BSD** third-party display and UI libraries (Waveshare BSP, `esp-brookesia`, LVGL, `shtc3`; see `third_party/*/LICENSE`) | Separate flash partition (`ota_0`); does not link `esp-sdr`. Full managed-component source is included in `c5-touch-source.tar.xz` |
+| Browser USB installer & provisioner | [`web-installer/`](web-installer/) | **MIT** project code; bundled ESP Web Tools and `esptool-js` **Apache-2.0**, Lit **BSD-3-Clause** ([`THIRD-PARTY-NOTICES.txt`](web-installer/THIRD-PARTY-NOTICES.txt)) | [`web-installer/`](web-installer/) |
+| `bootloader.bin`, `partitions.bin`, `boot_app0.bin`, `ota_data_initial.bin` | Espressif ESP-IDF / Arduino-ESP32 build outputs | **Apache-2.0 / LGPL-2.1** (Espressif SDK components) | Pinned in `dependency-lock.json` and included in the release source archives |
 
-| Board | Flash | |
-|---|---|---|
-| [Seeed XIAO ESP32-C5](https://www.seeedstudio.com/Seeed-Studio-XIAO-ESP32C5-p-6609.html) | 8 MB + 8 MB PSRAM | developed and tested on this |
-| [M5Stack Stamp-C5](https://docs.m5stack.com/en/core/Stamp-C5) | 4 MB | runs this image, with nothing spare |
+---
 
-**Check the flash size before buying** — C5 boards ship as either 4 MB or 8 MB and listings do
-not always say so plainly. This image is built for a 4 MB layout and runs on both: the sketch
-is 1.33 MB in a 1.92 MB app slot (~71%), with a second slot the same size for updates. A 4 MB
-board is not a mistake. It is close to full, though, so 8 MB is the better choice if you are
-buying now.
+## Status, measurements and fixed addresses
 
-## Flashing by hand
+- Project status table (versions, where published, what works, what was never tried): [`docs/STATUS.md`](docs/STATUS.md)
+- Detailed C5 hardware measurements and release checks: [`docs/hardware-measurements.md`](docs/hardware-measurements.md) and [`docs/experimental-c5.md`](docs/experimental-c5.md)
+- Owned-machine publication runbook (no GitHub Actions): [`docs/publishing.md`](docs/publishing.md)
 
-```
-esptool --port /dev/cu.usbmodemXXXX --no-stub write-flash \
-  --flash-mode dio --flash-freq 80m --flash-size 4MB \
-  0x2000  firmware/2026.12.23+ba478e1/wlc_sniffer.ino.bootloader.bin \
-  0x8000  firmware/2026.12.23+ba478e1/wlc_sniffer.ino.partitions.bin \
-  0xe000  firmware/2026.12.23+ba478e1/boot_app0.bin \
-  0x10000 firmware/2026.12.23+ba478e1/wlc_sniffer.ino.bin
-```
-
-`--no-stub` is deliberate: on the boards tested here the stub loader often fails to start, and
-the failure reads as a dead board rather than a flashing problem.
-
-**These boards accept about one flashing session per USB enumeration.** If an attempt fails
-partway, unplug and replug before retrying rather than hammering a wedged port. A board that is
-silent or boot-looping needs **BOOT** held while plugging in (or BOOT held and **RESET**
-tapped) to force ROM download mode — and BOOT released afterwards, or it will write the image
-and then sit in download mode instead of running it.
-
-## Verifying
-
-A flashed board advertises over BLE as `WLC C5 SNIFFER` and prints a status line on serial
-every two seconds. Freshly flashed, idle:
-
-```
-run=0 poke=0 filt=3 width=0 cap=0 fwd=0 ... 2.4=0 5G=0 ch=1 sub=0
-```
-
-`run=0`, `cap=0` and `2.4=0 5G=0` together mean it has captured nothing and transmitted
-nothing — which is what a board should look like before anyone asks it to work.
-
-## Building
-
-Arduino CLI, with the partition scheme that matters:
-
-```
-arduino-cli compile \
-  --fqbn "esp32:esp32:esp32c5:PartitionScheme=min_spiffs,CDCOnBoot=cdc,DebugLevel=none" \
-  --output-dir build .
-```
-
-The default partition scheme gives the app 1,310,720 bytes and this sketch does not fit —
-it links at ~1.39 MB and needs `min_spiffs`, which gives 1,966,080.
-
-Requires the `esp32` core (3.3.x) and NimBLE-Arduino.
-
-## Licence and lineage
-
-MIT — see [LICENSE](LICENSE).
-
-The dual-band C5 capture recipe is borrowed from CodeHedge's
-[ESP32DualBandWardriver](https://github.com/CodeHedge/ESP32DualBandWardriver), MIT. The sniffer
-itself, the BLE protocol, the fragmentation scheme and the ANQP work are this project's.
+Root files (`manifest.json`, `ota.json`, `experimental.json`, `touchscreen.json`, `index.html`, `.nojekyll`, `keys/01-release-2026.pub`, `firmware/*.bin` and `firmware/<version>/`) stay at fixed paths for deployed boards, the mobile app, the website and release verifiers.
