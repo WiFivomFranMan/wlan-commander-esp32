@@ -10,7 +10,7 @@ Experimental dual-partition ESP-IDF touchscreen launcher and combined Wi-Fi / sp
 - **`wlc_sensor.bin` (`ota_1` at `0x720000`, `firmware/wlc_sensor/`):** headless radio engine retaining the Bluetooth LE Wi-Fi sniffer (`rx5` forwarding fix), USB and on-screen 2.4 / 5 GHz spectrum sweeps, and signed-approval RF generator modes. Does **not** include the IEEE 802.15.4 Zigbee / Thread listener.
 
 <a id="touchscreen-airhorn-and-dfs-events"></a>
-### AirHORN and DFS radar repeat controls
+### Touchscreen AirHORN and DFS events
 
 - Requires a cryptographic per-device approval stored in NVS (`0x9000`) plus a fresh per-session shielding acknowledgement (15-minute session cap).
 - Attenuation offers one-tap **0 dB**, **10 dB** and **20 dB** presets (`0`, `40`, `80` quarter-dB backoff steps) alongside 0.25 dB fine steps; levels are uncalibrated.
