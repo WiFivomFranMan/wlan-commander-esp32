@@ -35,13 +35,26 @@
   #define WLC_PRODUCT_NAME "esp32-s3-console"
   #define WLC_MODEL_NAME "WLAN Commander ESP32-S3 Console (N16R8)"
   #define WLC_BOOT_BTN_GPIO 0
-  #define WLC_RGB_LED_GPIO 48
-  #define WLC_UART1_DEFAULT_TX 17
-  #define WLC_UART1_DEFAULT_RX 18
-  #define WLC_UART1_DEFAULT_RTS 15
-  #define WLC_UART1_DEFAULT_CTS 16
-  #define WLC_UART2_DEFAULT_TX 15
-  #define WLC_UART2_DEFAULT_RX 16
+  #if defined(WLC_BOARD_ES3C28P)
+    // Hosyond/LCDWiki ES3C28P 2.8" touch board. See docs/es3c28p-hardware.md.
+    // GPIO 15-18 are touch I2C/INT/RST and GPIO 48 is SD data, so the
+    // DevKitC pin map cannot be used. Serial ports use the expansion header.
+    #define WLC_RGB_LED_GPIO 42
+    #define WLC_UART1_DEFAULT_TX 14
+    #define WLC_UART1_DEFAULT_RX 21
+    #define WLC_UART1_DEFAULT_RTS -1
+    #define WLC_UART1_DEFAULT_CTS -1
+    #define WLC_UART2_DEFAULT_TX 2
+    #define WLC_UART2_DEFAULT_RX 3
+  #else
+    #define WLC_RGB_LED_GPIO 48
+    #define WLC_UART1_DEFAULT_TX 17
+    #define WLC_UART1_DEFAULT_RX 18
+    #define WLC_UART1_DEFAULT_RTS 15
+    #define WLC_UART1_DEFAULT_CTS 16
+    #define WLC_UART2_DEFAULT_TX 15
+    #define WLC_UART2_DEFAULT_RX 16
+  #endif
 #elif defined(CONFIG_IDF_TARGET_ESP32C5)
   #define WLC_TARGET_HOST 0
   #define WLC_TARGET_S3 0
