@@ -3,7 +3,7 @@
 # Host build and test of components/wlc_survey.
 #   make -C tests/survey check     unit tests, fuzz, golden comparison against tshark, and the
 #                                  GCC build below when Homebrew GCC is installed
-#   make -C tests/survey unit|fuzz|golden|gcc
+#   make -C tests/survey anon|unit|fuzz|golden|gcc
 #
 # `gcc` exists because the firmware is built by riscv32 GCC with -Werror, and GCC's flow-based
 # warnings (-Wmaybe-uninitialized above all) depend on the optimisation level and never fire
@@ -34,8 +34,8 @@ LIB_HDRS := $(wildcard $(LIB)/include/wlc_survey/*.h) $(LIB)/src/internal.h
 UNIT_SRCS := test_main.cpp test_ap.cpp test_clients.cpp test_anqp.cpp test_gas.cpp test_api.cpp test_pcap.cpp
 UNIT_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(UNIT_SRCS)) $(BUILD)/pcap_reader.o
 
-.PHONY: check unit fuzz golden gcc clean
-check: unit fuzz golden $(if $(GXX),gcc)
+.PHONY: check anon unit fuzz golden gcc clean
+check: anon unit fuzz golden $(if $(GXX),gcc)
 
 $(BUILD)/lib/%.o: $(LIB)/src/%.cpp $(LIB_HDRS) | $(BUILD)/lib
 	$(CXX) $(LIBFLAGS) -c $< -o $@
@@ -54,6 +54,9 @@ $(BUILD)/fuzz: $(BUILD)/fuzz.o $(BUILD)/pcap_reader.o $(LIB_OBJS)
 
 $(BUILD)/survey_dump: $(BUILD)/survey_dump.o $(BUILD)/pcap_reader.o $(LIB_OBJS)
 	$(CXX) $(CXXFLAGS) $^ -o $@
+
+anon:
+	$(PYTHON) test_anonymize_pcap.py
 
 unit: $(BUILD)/unit_tests
 	./$(BUILD)/unit_tests

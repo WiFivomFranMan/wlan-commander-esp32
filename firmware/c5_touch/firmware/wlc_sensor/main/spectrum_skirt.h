@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Generated from captures on 10:bd:a3:dd:89:20 (BANDWIDTH 48, 256 bins at 80 MHz): the receiver's
+// Generated from captures on an ESP32-C5 (BANDWIDTH 48, 256 bins at 80 MHz): the receiver's
 // noise floor by distance from DC, in ESP-SDR units (20*log10 of FFT power), 25th percentile
 // across captures. SpectrumView subtracts the part above the 10-20 MHz floor, in linear power.
 #pragma once
