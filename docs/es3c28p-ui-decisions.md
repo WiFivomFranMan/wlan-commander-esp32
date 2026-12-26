@@ -21,8 +21,8 @@ Decided with the board owner. The full wireframe and feature ideas document is s
 - Show private keys, password hashes, or Wi-Fi and mesh secrets.
 - Clear the log. This stays an SSH or Bluetooth admin action.
 
-## Open points
+## Safety rules confirmed
 
-- Without a code, anyone holding the device can send a break or change a baud rate on a connected switch console. Decide whether send break needs a hold-to-confirm gesture (suggested: yes).
-- The log tail can contain whatever the switch printed, including pasted secrets. Decide whether the log screen is hidden until the optional PIN is set (suggested: yes).
+- Send break requires a hold-to-confirm press (about 1.5 s).
+- The log screen is hidden until the optional PIN is set.
 - Optional PIN storage and lockout rules apply only if the PIN setting is turned on.

@@ -16,6 +16,7 @@
 #include "wlc_platform.h"
 #include "wlc_serial_mux.h"
 #include "wlc_ssh_server.h"
+#include "wlc_ui.h"
 #include "wlc_usb_s3.h"
 #include "wlc_wireless.h"
 
@@ -43,7 +44,32 @@ uint64_t g_boot_window_until_ms = 0;
 uint64_t g_pending_reboot_at_ms = 0;
 uint64_t g_last_usb_status_ms = 0;
 uint64_t g_last_flight_flush_ms = 0;
+uint64_t g_last_ui_update_ms = 0;
 std::string g_serial_line_buf;
+
+// Hands the touchscreen a read-only copy of state. No-op on boards without a screen.
+void update_ui(uint64_t now_ms) {
+#if WLC_HAS_UI
+  ui::Snapshot snap;
+  const auto& c = g_cfg.active();
+  snap.hostname = c.hostname;
+  snap.security_tier = c.security_tier;
+  snap.provisioned = c.provisioned;
+  snap.deployment_mode = c.deployment_mode;
+  for (const auto& p : g_mux.list_ports()) {
+    ui::PortRow row;
+    row.path = p.path;
+    row.baud = p.baud;
+    row.online = p.online;
+    row.rx_bytes = p.rx_bytes;
+    row.tx_bytes = p.tx_bytes;
+    snap.ports.push_back(row);
+  }
+  ui::update(snap);
+#else
+  (void)now_ms;
+#endif
+}
 
 bool boot_window_active(uint64_t now_ms) {
   return now_ms < g_boot_window_until_ms;
@@ -219,6 +245,8 @@ void setup() {
   g_wireless.begin(&g_cfg, &g_mux, &g_flight_log, &g_rpc, &g_rate_limiter);
   sync_ssh_and_wireless();
 
+  ui::begin();
+
   Serial.println(g_rpc.format_status_line(monotonic_ms()).c_str());
 }
 
@@ -233,6 +261,12 @@ void loop() {
 #endif
 
   g_wireless.poll(now_ms);
+
+  ui::poll();
+  if (now_ms - g_last_ui_update_ms >= 1000) {
+    g_last_ui_update_ms = now_ms;
+    update_ui(now_ms);
+  }
 
   // Commit-Confirm 90-second anti-lockout rollback timer
   bool rolled_back = false;
