@@ -44,6 +44,7 @@ Out-of-band serial console server (`wlc_admin_console`) for 16 MB ESP32-S3 N16R8
 
 - Firmware guide, pinouts, SSH/BLE contracts and host tests: [`firmware/wlc_admin_console/README.md`](firmware/wlc_admin_console/README.md)
 - Setup and connection walkthrough: <https://wlancommander.com/guides/serial-console/>
+- Printed case, with its source: [`hardware/s3-console-case/`](hardware/s3-console-case/README.md)
 
 ---
 
@@ -59,6 +60,7 @@ MIT and GPL-3.0-or-later code live side by side in this repository in separate d
 | `wlc_sensor.bin` (**C5 touch**, `ota_1` slot) | [`firmware/c5_touch/firmware/wlc_sensor/`](firmware/c5_touch/firmware/wlc_sensor/) | **GPL-3.0-or-later** — [`LICENSE`](firmware/c5_touch/firmware/wlc_sensor/LICENSE), [`NOTICE`](firmware/c5_touch/firmware/wlc_sensor/NOTICE) | Complete corresponding source is published across `c5-touch-source.tar.xz` plus the shared pinned SDK archive `c5-all-in-one-source.tar.xz` named in [`touchscreen.json`](touchscreen.json) and on each `c5-touch-*` GitHub release |
 | `wlc_touch.bin` (**C5 touch**, `ota_0` launcher) | [`firmware/c5_touch/firmware/wlc_touch/`](firmware/c5_touch/firmware/wlc_touch/), [`components/`](firmware/c5_touch/components/), [`third_party/`](firmware/c5_touch/third_party/) | **MIT** project code + **Apache-2.0 / MIT / BSD** third-party display and UI libraries (Waveshare BSP, `esp-brookesia`, LVGL, `shtc3`; see `third_party/*/LICENSE`) | Separate flash partition (`ota_0`); does not link `esp-sdr`. Full managed-component source is included in `c5-touch-source.tar.xz` |
 | Browser USB installer & provisioner | [`web-installer/`](web-installer/) | **MIT** project code; bundled ESP Web Tools and `esptool-js` **Apache-2.0**, Lit **BSD-3-Clause** ([`THIRD-PARTY-NOTICES.txt`](web-installer/THIRD-PARTY-NOTICES.txt)) | [`web-installer/`](web-installer/) |
+| Printed case for the **S3 console** | [`hardware/s3-console-case/`](hardware/s3-console-case/) | **CC BY 4.0** — [`LICENSE`](hardware/s3-console-case/LICENSE) | OpenSCAD source and STL files in this folder |
 | `bootloader.bin`, `partitions.bin`, `boot_app0.bin`, `ota_data_initial.bin` | Espressif ESP-IDF / Arduino-ESP32 build outputs | **Apache-2.0 / LGPL-2.1** (Espressif SDK components) | Pinned in `dependency-lock.json` and included in the release source archives |
 
 ---
