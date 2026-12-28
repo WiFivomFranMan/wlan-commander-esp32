@@ -33,6 +33,10 @@ namespace ui {
 struct PortRow {
   std::string path;       // "/dev/ttyS1"
   uint32_t baud = 0;
+  uint8_t data_bits = 8;
+  char parity = 'N';
+  uint8_t stop_bits = 1;
+  uint32_t suggested_baud = 0;  // auto-baud guess, 0 if none
   bool online = false;
   uint64_t rx_bytes = 0;
   uint64_t tx_bytes = 0;
@@ -53,12 +57,33 @@ struct Snapshot {
   std::string network;           // network_summary()
   std::string ssh_fingerprint;   // public host key fingerprint (SHA256:...)
   std::vector<PortRow> ports;
+  // Settings the screen shows or changes (no secrets)
+  bool pending_mine = false;        // the pending change was made on this screen
+  bool stealth_led = false;
+  bool ble_long_range = false;
+  bool hotspot_ready = false;       // hotspot name and password already saved
+  bool wifi_ready = false;          // a Wi-Fi network already saved
+  std::string ap_ssid;
+  std::string sta_ssid;
+  std::string active_ip;            // hotspot or Wi-Fi address, if any
+  bool web_console_enabled = false;
+  uint16_t web_port = 80;
+  uint16_t ssh_port = 22;
+  bool usb_connected = false;       // a USB host has the device enumerated
+  std::string fw_version;
 };
 
 // Low-risk actions the screen may trigger.
 struct Actions {
   std::function<void(uint32_t ms)> identify;
   std::function<void()> stop_identify;
+  // Stage a config patch (JSON). auto_confirm commits it at once; otherwise
+  // the 90 s commit-confirm window applies.
+  std::function<bool(const std::string& patch, bool auto_confirm, std::string& err)> stage;
+  std::function<bool()> confirm;   // keep a change this screen staged
+  std::function<bool()> rollback;  // undo any pending change
+  std::function<bool(const std::string& path, uint32_t baud, uint8_t bits, char parity, uint8_t stop)> port_live;
+  std::function<void()> reboot;
 };
 
 #if WLC_HAS_UI
@@ -67,12 +92,14 @@ void update(const Snapshot& snap);   // call about once per second
 void poll();                         // call every loop() pass
 void find_tone();                    // play the find-me beeps (non-blocking)
 void find_tone_stop();               // cut the beeps short
+bool consume_boot_press();           // true if the screen was waiting for BOOT
 #else
 inline void begin(const Actions&) {}
 inline void update(const Snapshot&) {}
 inline void poll() {}
 inline void find_tone() {}
 inline void find_tone_stop() {}
+inline bool consume_boot_press() { return false; }
 #endif
 
 }  // namespace ui

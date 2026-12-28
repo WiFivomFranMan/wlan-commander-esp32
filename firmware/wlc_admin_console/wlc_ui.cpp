@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
+#include <cstring>
+#include <functional>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -362,74 +364,42 @@ const lv_color_t kAccent = lv_color_hex(0x3FA9F5);
 const lv_color_t kPressed = lv_color_hex(0x2B7FBF);
 const lv_color_t kGood = lv_color_hex(0x4CD964);
 const lv_color_t kWarn = lv_color_hex(0xFFC107);
+const lv_color_t kBad = lv_color_hex(0xFF5A5A);
 const lv_color_t kOff = lv_color_hex(0x707070);
 const lv_color_t kBorder = lv_color_hex(0x3A3D42);
 
 constexpr int kTabHome = 0;
-constexpr int kTabSetup = 3;
-constexpr uint32_t kFindMs = 10000;
-constexpr uint32_t kDimAfterMs = 30000;
-constexpr uint32_t kOffAfterMs = 120000;
-constexpr uint8_t kBrightOn = 255;
+constexpr int kTabMore = 3;
 constexpr uint8_t kBrightDim = 40;
 constexpr uint32_t kQrGraceMs = 1000;
 constexpr uint32_t kQrAutoCloseMs = 60000;
+constexpr uint32_t kBootWaitMs = 20000;
 const char* kSetupUrl = "https://wlancommander.com/sensors/esp32-s3/flash/";
 
 wlc::ui::Actions g_actions;
 wlc::ui::Snapshot g_last;
 
-// Status bar
-lv_obj_t* g_host_lbl = nullptr;
-lv_obj_t* g_batt_lbl = nullptr;
-// Home
-lv_obj_t* g_confirm_banner = nullptr;
-lv_obj_t* g_home_state = nullptr;
-lv_obj_t* g_home_setup_link = nullptr;
-lv_obj_t* g_home_rows = nullptr;
-lv_obj_t* g_find_btn = nullptr;
-lv_obj_t* g_find_btn_lbl = nullptr;
-lv_obj_t* g_find_status = nullptr;
-uint32_t g_find_until_ms = 0;
-uint32_t g_find_done_ms = 0;
-// Ports
-lv_obj_t* g_ports_page = nullptr;
-lv_obj_t* g_ports_empty = nullptr;
-struct PortCard {
-  lv_obj_t* card;
-  lv_obj_t* dot;
-  lv_obj_t* name;
-  lv_obj_t* state;
-  lv_obj_t* baud;
-  lv_obj_t* counters;
-};
-std::vector<PortCard> g_port_cards;
-// Conn
-lv_obj_t* g_conn_ble = nullptr;
-lv_obj_t* g_conn_usb = nullptr;
-lv_obj_t* g_conn_ssh = nullptr;
-lv_obj_t* g_conn_qr_note = nullptr;
-lv_obj_t* g_conn_qr_btn = nullptr;
-// Setup
-lv_obj_t* g_setup_text = nullptr;
-lv_obj_t* g_setup_serial = nullptr;
-lv_obj_t* g_setup_qr_note = nullptr;
-lv_obj_t* g_setup_qr_btn = nullptr;
-lv_obj_t* g_setup_link_btn = nullptr;
-// QR overlay
-lv_obj_t* g_qr_overlay = nullptr;
-lv_obj_t* g_qr = nullptr;
-lv_obj_t* g_qr_title = nullptr;
-lv_obj_t* g_qr_caption = nullptr;
-lv_obj_t* g_qr_countdown = nullptr;
-uint32_t g_qr_opened_ms = 0;
-bool g_qr_open = false;
+// User display and sound settings (NVS "wlc_ui")
+uint8_t g_bright_level = 2;                // 0 low, 1 medium, 2 high
+uint32_t g_off_after_ms = 120000;          // 0 = never
+uint8_t g_volume = 2;                      // 0 off, 1 low, 2 medium, 3 high
+volatile int16_t g_tone_amp = 6000;        // read by the tone task
+const uint8_t kBrightValues[3] = {90, 170, 255};
+const int16_t kVolumeAmps[4] = {0, 2500, 6000, 12000};
+
+uint8_t bright_on() { return kBrightValues[g_bright_level % 3]; }
+uint32_t dim_after_ms() {
+  if (g_off_after_ms == 0) return 30000;
+  return std::min<uint32_t>(30000, g_off_after_ms / 2);
+}
 
 // Screen power
 enum class ScreenState { On, Dim, Off };
 ScreenState g_screen = ScreenState::On;
 uint32_t g_last_activity_ms = 0;
 bool g_swallow_touch = false;  // first touch on a dim or dark screen only wakes it
+bool g_qr_open = false;
+bool g_boot_waiting = false;
 
 void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
   const int32_t w = area->x2 - area->x1 + 1;
@@ -445,7 +415,7 @@ void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
 void set_screen(ScreenState st) {
   if (st == g_screen) return;
   g_screen = st;
-  g_lcd.setBrightness(st == ScreenState::On ? kBrightOn : st == ScreenState::Dim ? kBrightDim : 0);
+  g_lcd.setBrightness(st == ScreenState::On ? bright_on() : st == ScreenState::Dim ? kBrightDim : 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -721,20 +691,41 @@ lv_obj_t* make_heading(lv_obj_t* parent, const char* text) {
   return make_label(parent, &lv_font_montserrat_16, kAccent, text);
 }
 
-lv_obj_t* make_button(lv_obj_t* parent, const char* text, lv_event_cb_t cb, lv_obj_t** label_out = nullptr) {
+lv_obj_t* make_button(lv_obj_t* parent, const char* text, lv_event_cb_t cb, void* user = nullptr,
+                      lv_obj_t** label_out = nullptr) {
   lv_obj_t* b = lv_button_create(parent);
   lv_obj_set_size(b, lv_pct(100), 52);
   lv_obj_set_style_bg_color(b, kAccent, 0);
   lv_obj_set_style_bg_color(b, kPressed, LV_STATE_PRESSED);
   lv_obj_set_style_radius(b, 8, 0);
   lv_obj_set_style_shadow_width(b, 0, 0);
-  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
   lv_obj_t* l = lv_label_create(b);
   lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(l, kBg, 0);
   lv_label_set_text(l, text);
   lv_obj_center(l);
   if (label_out) *label_out = l;
+  return b;
+}
+
+// A full-width row used for menus and choices: dark fill, white text.
+lv_obj_t* make_row(lv_obj_t* parent, const char* text, lv_event_cb_t cb, void* user = nullptr) {
+  lv_obj_t* b = lv_button_create(parent);
+  lv_obj_set_size(b, lv_pct(100), 52);
+  lv_obj_set_style_bg_color(b, kPanel, 0);
+  lv_obj_set_style_bg_color(b, kPressed, LV_STATE_PRESSED);
+  lv_obj_set_style_border_color(b, kBorder, 0);
+  lv_obj_set_style_border_width(b, 1, 0);
+  lv_obj_set_style_radius(b, 8, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_style_pad_hor(b, 12, 0);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+  lv_obj_t* l = lv_label_create(b);
+  lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(l, kText, 0);
+  lv_label_set_text(l, text);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
   return b;
 }
 
@@ -765,6 +756,45 @@ lv_obj_t* make_link(lv_obj_t* parent, const char* text, lv_event_cb_t cb) {
   return b;
 }
 
+lv_obj_t* make_dropdown(lv_obj_t* parent, const char* options, uint32_t selected) {
+  lv_obj_t* dd = lv_dropdown_create(parent);
+  lv_obj_set_width(dd, lv_pct(100));
+  lv_obj_set_height(dd, 48);
+  lv_obj_set_style_text_font(dd, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_bg_color(dd, kPanel, 0);
+  lv_obj_set_style_text_color(dd, kText, 0);
+  lv_obj_set_style_border_color(dd, kBorder, 0);
+  lv_dropdown_set_options(dd, options);
+  lv_dropdown_set_selected(dd, selected);
+  lv_obj_t* list = lv_dropdown_get_list(dd);
+  lv_obj_set_style_text_font(list, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_bg_color(list, kPanel, 0);
+  lv_obj_set_style_text_color(list, kText, 0);
+  return dd;
+}
+
+lv_obj_t* make_switch_row(lv_obj_t* parent, const char* text, bool on, lv_event_cb_t cb) {
+  lv_obj_t* row = lv_obj_create(parent);
+  lv_obj_set_size(row, lv_pct(100), 56);
+  lv_obj_set_style_bg_color(row, kPanel, 0);
+  lv_obj_set_style_border_color(row, kBorder, 0);
+  lv_obj_set_style_border_width(row, 1, 0);
+  lv_obj_set_style_radius(row, 8, 0);
+  lv_obj_set_style_pad_hor(row, 12, 0);
+  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t* l = lv_label_create(row);
+  lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(l, kText, 0);
+  lv_label_set_text(l, text);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_t* sw = lv_switch_create(row);
+  lv_obj_set_size(sw, 64, 34);
+  lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
+  if (on) lv_obj_add_state(sw, LV_STATE_CHECKED);
+  lv_obj_add_event_cb(sw, cb, LV_EVENT_VALUE_CHANGED, nullptr);
+  return sw;
+}
+
 void style_page(lv_obj_t* page) {
   lv_obj_set_style_bg_color(page, kBg, 0);
   lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
@@ -777,6 +807,115 @@ void style_page(lv_obj_t* page) {
   lv_obj_set_style_bg_color(page, kMuted, LV_PART_SCROLLBAR);
   lv_obj_set_style_bg_opa(page, LV_OPA_COVER, LV_PART_SCROLLBAR);
 }
+
+// ---------------------------------------------------------------------------
+// UI settings storage
+// ---------------------------------------------------------------------------
+void prefs_load() {
+  Preferences p;
+  if (!p.begin("wlc_ui", true)) return;
+  g_bright_level = std::min<uint8_t>(2, p.getUChar("bri", 2));
+  g_off_after_ms = p.getULong("off", 120000);
+  g_volume = std::min<uint8_t>(3, p.getUChar("vol", 2));
+  p.end();
+  g_tone_amp = kVolumeAmps[g_volume];
+}
+
+void prefs_save() {
+  Preferences p;
+  if (!p.begin("wlc_ui", false)) return;
+  p.putUChar("bri", g_bright_level);
+  p.putULong("off", g_off_after_ms);
+  p.putUChar("vol", g_volume);
+  p.end();
+  g_tone_amp = kVolumeAmps[g_volume];
+}
+
+// ---------------------------------------------------------------------------
+// Toast and BOOT-press confirmation (risky settings)
+// ---------------------------------------------------------------------------
+lv_obj_t* g_toast = nullptr;
+uint32_t g_toast_until = 0;
+
+void toast(const std::string& text, lv_color_t color = kText) {
+  if (!g_toast) return;
+  lv_obj_t* l = lv_obj_get_child(g_toast, 0);
+  lv_obj_set_style_text_color(l, color, 0);
+  lv_label_set_text(l, text.c_str());
+  show(g_toast, true);
+  lv_obj_move_foreground(g_toast);
+  g_toast_until = millis() + 3000;
+}
+
+lv_obj_t* g_boot_overlay = nullptr;
+lv_obj_t* g_boot_text = nullptr;
+lv_obj_t* g_boot_count = nullptr;
+uint32_t g_boot_until = 0;
+volatile bool g_boot_go = false;
+std::function<void()> g_boot_action;
+
+void boot_cancel(lv_event_t* = nullptr) {
+  g_boot_waiting = false;
+  g_boot_action = nullptr;
+  show(g_boot_overlay, false);
+}
+
+// Risky changes run only after someone presses the physical BOOT button,
+// which proves they are holding the device.
+void require_boot(const std::string& what, std::function<void()> action) {
+  g_boot_action = std::move(action);
+  g_boot_until = millis() + kBootWaitMs;
+  g_boot_go = false;
+  g_boot_waiting = true;
+  set_text(g_boot_text, what + "\n\nPress the BOOT button on the board to confirm.");
+  show(g_boot_overlay, true);
+  lv_obj_move_foreground(g_boot_overlay);
+}
+
+void build_overlays() {
+  // toast
+  g_toast = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(g_toast, kScreenW - 20, LV_SIZE_CONTENT);
+  lv_obj_align(g_toast, LV_ALIGN_BOTTOM_MID, 0, -66);
+  lv_obj_set_style_bg_color(g_toast, kPanel, 0);
+  lv_obj_set_style_border_color(g_toast, kAccent, 0);
+  lv_obj_set_style_border_width(g_toast, 2, 0);
+  lv_obj_set_style_radius(g_toast, 8, 0);
+  lv_obj_set_style_pad_all(g_toast, 10, 0);
+  lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_CLICKABLE);
+  make_label(g_toast, &lv_font_montserrat_16, kText, "");
+  show(g_toast, false);
+
+  // BOOT confirmation
+  g_boot_overlay = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(g_boot_overlay, kScreenW, kScreenH);
+  lv_obj_set_pos(g_boot_overlay, 0, 0);
+  lv_obj_set_style_radius(g_boot_overlay, 0, 0);
+  lv_obj_set_style_border_width(g_boot_overlay, 0, 0);
+  lv_obj_set_style_bg_color(g_boot_overlay, kBg, 0);
+  lv_obj_set_style_bg_opa(g_boot_overlay, LV_OPA_COVER, 0);
+  lv_obj_set_style_pad_all(g_boot_overlay, 16, 0);
+  lv_obj_set_style_pad_row(g_boot_overlay, 14, 0);
+  lv_obj_set_flex_flow(g_boot_overlay, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(g_boot_overlay, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_remove_flag(g_boot_overlay, LV_OBJ_FLAG_SCROLLABLE);
+  make_label(g_boot_overlay, &lv_font_montserrat_28, kWarn, LV_SYMBOL_WARNING " Confirm");
+  g_boot_text = make_label(g_boot_overlay, &lv_font_montserrat_20, kText, "");
+  g_boot_count = make_label(g_boot_overlay, &lv_font_montserrat_16, kMuted, "");
+  make_button(g_boot_overlay, "Cancel", boot_cancel);
+  show(g_boot_overlay, false);
+}
+
+// ---------------------------------------------------------------------------
+// Pairing / login QR overlay
+// ---------------------------------------------------------------------------
+lv_obj_t* g_qr_overlay = nullptr;
+lv_obj_t* g_qr = nullptr;
+lv_obj_t* g_qr_title = nullptr;
+lv_obj_t* g_qr_caption = nullptr;
+lv_obj_t* g_qr_countdown = nullptr;
+uint32_t g_qr_opened_ms = 0;
 
 // Same compact payload the browser provisioner puts in its pairing QR
 // (web-installer/scripts/wlc-s3-provision.mjs buildCompactPairingPayload).
@@ -806,6 +945,7 @@ void open_qr(const std::string& payload, const std::string& title, const std::st
   g_qr_opened_ms = millis();
   g_qr_open = true;
   show(g_qr_overlay, true);
+  lv_obj_move_foreground(g_qr_overlay);
 }
 
 void close_qr() {
@@ -818,61 +958,6 @@ void on_qr_tap(lv_event_t*) {
   if (millis() - g_qr_opened_ms < kQrGraceMs) return;
   close_qr();
 }
-
-void on_pairing_qr(lv_event_t*) {
-  if (!g_last.provisioned) {
-    lv_tabview_set_active(g_tabs, kTabSetup, LV_ANIM_OFF);
-    return;
-  }
-  open_qr(pairing_payload(g_last), "Scan in WLAN Commander", g_last.hostname);
-}
-
-void on_setup_link(lv_event_t*) {
-  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nUse only the Provision step.");
-}
-
-void on_go_setup(lv_event_t*) { lv_tabview_set_active(g_tabs, kTabSetup, LV_ANIM_OFF); }
-
-void on_find(lv_event_t*) {
-  if (g_find_until_ms && millis() < g_find_until_ms) {
-    // Running: this press is Stop.
-    if (g_actions.stop_identify) g_actions.stop_identify();
-    g_find_until_ms = 0;
-    g_find_done_ms = 0;
-    return;
-  }
-  if (g_actions.identify) g_actions.identify(kFindMs);
-  g_find_until_ms = millis() + kFindMs;
-  g_find_done_ms = 0;
-}
-
-void refresh_find_ui() {
-  const uint32_t now = millis();
-  if (g_find_until_ms && now < g_find_until_ms) {
-    char buf[40];
-    snprintf(buf, sizeof(buf), "Blinking... %lu s", (unsigned long)((g_find_until_ms - now + 999) / 1000));
-    set_text(g_find_status, buf);
-    set_text(g_find_btn_lbl, "Stop");
-    lv_obj_set_style_bg_color(g_find_btn, kWarn, 0);
-    show(g_find_status, true);
-    return;
-  }
-  if (g_find_until_ms) {  // just finished
-    g_find_until_ms = 0;
-    g_find_done_ms = now;
-  }
-  set_text(g_find_btn_lbl, "Find this device");
-  lv_obj_set_style_bg_color(g_find_btn, kAccent, 0);
-  if (g_find_done_ms && now - g_find_done_ms < 3000) {
-    set_text(g_find_status, LV_SYMBOL_OK " Done");
-    show(g_find_status, true);
-  } else {
-    g_find_done_ms = 0;
-    show(g_find_status, false);
-  }
-}
-
-void on_calibrate(lv_event_t*) { g_cal_requested = true; }
 
 void build_qr_overlay() {
   g_qr_overlay = lv_obj_create(lv_layer_top());
@@ -916,11 +1001,380 @@ void build_qr_overlay() {
   show(g_qr_overlay, false);
 }
 
-lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc) {
+// ---------------------------------------------------------------------------
+// Sub-pages (opened from More and from port cards). Cover the tabs, keep the
+// status bar, and have a Back button.
+// ---------------------------------------------------------------------------
+lv_obj_t* g_sub = nullptr;
+lv_obj_t* g_sub_title = nullptr;
+lv_obj_t* g_sub_body = nullptr;
+void (*g_sub_refresh)() = nullptr;
+
+void close_sub(lv_event_t* = nullptr) {
+  g_sub_refresh = nullptr;
+  show(g_sub, false);
+}
+
+lv_obj_t* open_sub(const char* title) {
+  lv_obj_clean(g_sub_body);
+  set_text(g_sub_title, title);
+  g_sub_refresh = nullptr;
+  show(g_sub, true);
+  lv_obj_scroll_to_y(g_sub_body, 0, LV_ANIM_OFF);
+  return g_sub_body;
+}
+
+void build_sub() {
+  lv_obj_t* scr = lv_screen_active();
+  g_sub = lv_obj_create(scr);
+  lv_obj_set_size(g_sub, kScreenW, kScreenH - 32);
+  lv_obj_set_pos(g_sub, 0, 32);
+  lv_obj_set_style_radius(g_sub, 0, 0);
+  lv_obj_set_style_border_width(g_sub, 0, 0);
+  lv_obj_set_style_pad_all(g_sub, 0, 0);
+  lv_obj_set_style_bg_color(g_sub, kBg, 0);
+  lv_obj_set_style_bg_opa(g_sub, LV_OPA_COVER, 0);
+  lv_obj_remove_flag(g_sub, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* head = lv_obj_create(g_sub);
+  lv_obj_set_size(head, kScreenW, 52);
+  lv_obj_set_pos(head, 0, 0);
+  lv_obj_set_style_radius(head, 0, 0);
+  lv_obj_set_style_border_width(head, 0, 0);
+  lv_obj_set_style_pad_all(head, 4, 0);
+  lv_obj_set_style_bg_color(head, kPanel, 0);
+  lv_obj_remove_flag(head, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t* back = lv_button_create(head);
+  lv_obj_set_size(back, 96, 44);
+  lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
+  lv_obj_set_style_bg_color(back, kAccent, 0);
+  lv_obj_set_style_bg_color(back, kPressed, LV_STATE_PRESSED);
+  lv_obj_set_style_shadow_width(back, 0, 0);
+  lv_obj_add_event_cb(back, close_sub, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* bl = lv_label_create(back);
+  lv_obj_set_style_text_font(bl, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(bl, kBg, 0);
+  lv_label_set_text(bl, LV_SYMBOL_LEFT " Back");
+  lv_obj_center(bl);
+  g_sub_title = lv_label_create(head);
+  lv_obj_set_style_text_font(g_sub_title, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(g_sub_title, kText, 0);
+  lv_obj_set_width(g_sub_title, kScreenW - 112);
+  lv_label_set_long_mode(g_sub_title, LV_LABEL_LONG_DOT);
+  lv_obj_align(g_sub_title, LV_ALIGN_LEFT_MID, 104, 0);
+
+  g_sub_body = lv_obj_create(g_sub);
+  lv_obj_set_size(g_sub_body, kScreenW, kScreenH - 32 - 52);
+  lv_obj_set_pos(g_sub_body, 0, 52);
+  lv_obj_set_style_radius(g_sub_body, 0, 0);
+  lv_obj_set_style_border_width(g_sub_body, 0, 0);
+  style_page(g_sub_body);
+  show(g_sub, false);
+}
+
+// ---------------------------------------------------------------------------
+// Formatting helpers
+// ---------------------------------------------------------------------------
+std::string short_fp(const std::string& fp) {
+  // First and last 8 characters of the SHA256 fingerprint.
+  const std::string pfx = "SHA256:";
+  std::string body = fp.compare(0, pfx.size(), pfx) == 0 ? fp.substr(pfx.size()) : fp;
+  if (body.size() > 18) body = body.substr(0, 8) + "..." + body.substr(body.size() - 8);
+  return body;
+}
+
+std::string usb_role_text(const std::string& role) {
+  if (role == "device_composite") return "network + serial";
+  if (role == "device_hid_kvm") return "keyboard + serial";
+  if (role == "otg_host_vcp") return "host for console cables";
+  return role;
+}
+
+std::string mode_text(const std::string& m) {
+  if (m == "usb_ble") return "Bluetooth and cable";
+  if (m == "hotspot") return "Own hotspot";
+  if (m == "lan_oob") return "Joined Wi-Fi";
+  if (m == "mesh") return "Linked boards";
+  return m;
+}
+
+std::string fmt_bytes(uint64_t b) {
+  char buf[24];
+  if (b >= 1024ULL * 1024ULL) {
+    snprintf(buf, sizeof(buf), "%.1f MB", b / (1024.0 * 1024.0));
+  } else if (b >= 1024ULL) {
+    snprintf(buf, sizeof(buf), "%.1f KB", b / 1024.0);
+  } else {
+    snprintf(buf, sizeof(buf), "%lu B", (unsigned long)b);
+  }
+  return buf;
+}
+
+std::string port_short(const std::string& path) {
+  return path.rfind("/dev/", 0) == 0 ? path.substr(5) : path;
+}
+
+const char* reset_reason_text(int r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "restart by firmware";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "low power (brownout)";
+    case ESP_RST_DEEPSLEEP: return "wake from sleep";
+    case ESP_RST_USB: return "USB reset";
+    case ESP_RST_EXT: return "reset button";
+    default: return "other";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Battery. The 2.8" board feeds GPIO9 through a 200k/200k divider (schematic),
+// so the pin sees half the battery voltage. The charger's status pin is not
+// wired to the ESP32, so charging is inferred from the voltage trend.
+// ---------------------------------------------------------------------------
+struct Battery {
+  float v = 0;           // smoothed volts
+  float hist[24] = {0};  // one sample every 5 s, two minutes
+  int hist_n = 0;
+  uint32_t last_hist_ms = 0;
+  int pct = -1;
+  bool charging = false;
+  bool full_or_none = false;
+};
+Battery g_bat;
+
+int lipo_pct(float v) {
+  static const float tv[] = {3.30f, 3.40f, 3.50f, 3.60f, 3.70f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
+  static const int tp[] = {0, 3, 7, 15, 30, 48, 63, 78, 90, 100};
+  if (v <= tv[0]) return 0;
+  for (int i = 1; i < 10; i++) {
+    if (v <= tv[i]) return tp[i - 1] + (int)((v - tv[i - 1]) / (tv[i] - tv[i - 1]) * (tp[i] - tp[i - 1]));
+  }
+  return 100;
+}
+
+void battery_sample(bool usb_present) {
+  const float now_v = analogReadMilliVolts(kBatteryAdcGpio) * 2 / 1000.0f;
+  g_bat.v = g_bat.v <= 0 ? now_v : g_bat.v * 0.8f + now_v * 0.2f;
+  const uint32_t now = millis();
+  if (now - g_bat.last_hist_ms >= 5000 || g_bat.hist_n == 0) {
+    g_bat.last_hist_ms = now;
+    if (g_bat.hist_n < 24) {
+      g_bat.hist[g_bat.hist_n++] = g_bat.v;
+    } else {
+      memmove(g_bat.hist, g_bat.hist + 1, sizeof(float) * 23);
+      g_bat.hist[23] = g_bat.v;
+    }
+  }
+  const float rise = g_bat.hist_n >= 6 ? g_bat.hist[g_bat.hist_n - 1] - g_bat.hist[0] : 0;
+  g_bat.full_or_none = g_bat.v >= 4.15f && fabsf(rise) < 0.02f && usb_present;
+  g_bat.charging = !g_bat.full_or_none && (rise > 0.02f || (usb_present && g_bat.v < 4.15f));
+  g_bat.pct = lipo_pct(g_bat.v);
+}
+
+std::string battery_text() {
+  if (g_bat.pct < 0) return "";
+  const char* icon = g_bat.pct > 80 ? LV_SYMBOL_BATTERY_FULL
+                     : g_bat.pct > 55 ? LV_SYMBOL_BATTERY_3
+                     : g_bat.pct > 30 ? LV_SYMBOL_BATTERY_2
+                     : g_bat.pct > 10 ? LV_SYMBOL_BATTERY_1
+                                      : LV_SYMBOL_BATTERY_EMPTY;
+  char buf[40];
+  snprintf(buf, sizeof(buf), "%s%s %d%%", g_bat.charging || g_bat.full_or_none ? LV_SYMBOL_CHARGE " " : "",
+           icon, g_bat.pct);
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// Screens
+// ---------------------------------------------------------------------------
+// Status bar
+lv_obj_t* g_host_lbl = nullptr;
+lv_obj_t* g_batt_lbl = nullptr;
+// Home
+lv_obj_t* g_confirm_box = nullptr;
+lv_obj_t* g_confirm_text = nullptr;
+lv_obj_t* g_keep_btn = nullptr;
+lv_obj_t* g_undo_btn = nullptr;
+lv_obj_t* g_home_state = nullptr;
+lv_obj_t* g_home_setup_link = nullptr;
+lv_obj_t* g_home_rows = nullptr;
+// Ports
+lv_obj_t* g_ports_page = nullptr;
+lv_obj_t* g_ports_empty = nullptr;
+struct PortCard {
+  lv_obj_t* card;
+  lv_obj_t* dot;
+  lv_obj_t* name;
+  lv_obj_t* state;
+  lv_obj_t* baud;
+  lv_obj_t* counters;
+};
+std::vector<PortCard> g_port_cards;
+// Conn
+lv_obj_t* g_conn_ble = nullptr;
+lv_obj_t* g_conn_usb = nullptr;
+lv_obj_t* g_conn_net = nullptr;
+lv_obj_t* g_conn_ssh = nullptr;
+lv_obj_t* g_conn_qr_note = nullptr;
+lv_obj_t* g_conn_qr_btn = nullptr;
+lv_obj_t* g_conn_ssh_qr_btn = nullptr;
+lv_obj_t* g_conn_web_qr_btn = nullptr;
+
+void on_go_more(lv_event_t*) {
+  close_sub();
+  lv_tabview_set_active(g_tabs, kTabMore, LV_ANIM_OFF);
+}
+
+std::string login_ip(const wlc::ui::Snapshot& s) {
+  if (!s.usb_ip.empty()) return s.usb_ip;
+  return s.active_ip;
+}
+
+void on_pairing_qr(lv_event_t*) {
+  if (!g_last.provisioned) {
+    toast("Set up first. More, then Setup and pairing.", kWarn);
+    return;
+  }
+  open_qr(pairing_payload(g_last), "Scan in WLAN Commander", g_last.hostname);
+}
+
+void on_ssh_qr(lv_event_t*) {
+  const std::string ip = login_ip(g_last);
+  if (!g_last.provisioned || ip.empty()) return;
+  char buf[96];
+  snprintf(buf, sizeof(buf), "ssh://admin@%s:%u", ip.c_str(), (unsigned)g_last.ssh_port);
+  char cap[96];
+  snprintf(cap, sizeof(cap), "ssh admin@%s -p %u", ip.c_str(), (unsigned)g_last.ssh_port);
+  open_qr(buf, "SSH login", cap);
+}
+
+void on_web_qr(lv_event_t*) {
+  const std::string ip = login_ip(g_last);
+  if (!g_last.provisioned || ip.empty() || !g_last.web_console_enabled) return;
+  char buf[96];
+  snprintf(buf, sizeof(buf), "http://%s:%u/", ip.c_str(), (unsigned)g_last.web_port);
+  open_qr(buf, "Browser console", buf);
+}
+
+void on_setup_link(lv_event_t*) {
+  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nUse only the Provision step.");
+}
+
+void on_keep(lv_event_t*) {
+  if (g_actions.confirm && g_actions.confirm()) {
+    toast(LV_SYMBOL_OK " Change kept", kGood);
+  } else {
+    toast("Could not keep it. Confirm it in WLAN Commander.", kWarn);
+  }
+}
+
+void on_undo(lv_event_t*) {
+  if (g_actions.rollback && g_actions.rollback()) {
+    toast("Change undone", kText);
+  }
+}
+
+// Stage a setting. Low-risk ones are confirmed straight away.
+bool stage(const std::string& patch, bool auto_confirm, const char* done_msg) {
+  if (!g_actions.stage) return false;
+  std::string err;
+  if (!g_actions.stage(patch, auto_confirm, err)) {
+    toast("Not changed: " + err, kBad);
+    return false;
+  }
+  if (done_msg) toast(done_msg, kGood);
+  return true;
+}
+
+// ----- Port editor -----
+const uint32_t kBauds[] = {1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
+const char* kBaudOpts = "1200\n2400\n4800\n9600\n19200\n38400\n57600\n115200\n230400\n460800\n921600";
+struct PortEdit {
+  std::string path;
+  lv_obj_t* baud;
+  lv_obj_t* bits;
+  lv_obj_t* parity;
+  lv_obj_t* stop;
+  uint32_t suggested;
+};
+PortEdit g_pe;
+
+uint32_t baud_index(uint32_t b) {
+  for (uint32_t i = 0; i < sizeof(kBauds) / sizeof(kBauds[0]); i++) if (kBauds[i] == b) return i;
+  return 7;  // 115200
+}
+
+void pe_read(uint32_t& baud, uint8_t& bits, char& parity, uint8_t& stop) {
+  baud = kBauds[lv_dropdown_get_selected(g_pe.baud)];
+  bits = (uint8_t)(8 - lv_dropdown_get_selected(g_pe.bits));
+  parity = "NEO"[lv_dropdown_get_selected(g_pe.parity)];
+  stop = (uint8_t)(1 + lv_dropdown_get_selected(g_pe.stop));
+}
+
+void on_pe_apply(lv_event_t*) {
+  uint32_t baud; uint8_t bits; char parity; uint8_t stop;
+  pe_read(baud, bits, parity, stop);
+  if (g_actions.port_live && g_actions.port_live(g_pe.path, baud, bits, parity, stop)) {
+    char buf[64];
+    snprintf(buf, sizeof(buf), LV_SYMBOL_OK " %s now %lu %u%c%u", port_short(g_pe.path).c_str(),
+             (unsigned long)baud, bits, parity, stop);
+    toast(buf, kGood);
+  } else {
+    toast("Port did not accept that setting", kBad);
+  }
+}
+
+void on_pe_save(lv_event_t*) {
+  uint32_t baud; uint8_t bits; char parity; uint8_t stop;
+  pe_read(baud, bits, parity, stop);
+  char patch[200];
+  snprintf(patch, sizeof(patch),
+           "{\"ports\":{\"%s\":{\"baud\":%lu,\"data_bits\":%u,\"parity\":\"%c\",\"stop_bits\":%u}}}",
+           json_escape(g_pe.path).c_str(), (unsigned long)baud, bits, parity, stop);
+  stage(patch, true, LV_SYMBOL_OK " Saved as this port's default");
+}
+
+void on_pe_suggest(lv_event_t*) {
+  if (g_pe.suggested) lv_dropdown_set_selected(g_pe.baud, baud_index(g_pe.suggested));
+}
+
+void open_port_editor(size_t idx) {
+  if (idx >= g_last.ports.size()) return;
+  const auto& p = g_last.ports[idx];
+  lv_obj_t* b = open_sub(port_short(p.path).c_str());
+  g_pe.path = p.path;
+  g_pe.suggested = p.suggested_baud;
+  make_heading(b, "BAUD RATE");
+  g_pe.baud = make_dropdown(b, kBaudOpts, baud_index(p.baud));
+  if (p.suggested_baud && p.suggested_baud != p.baud) {
+    char buf[48];
+    snprintf(buf, sizeof(buf), "Use suggested %lu", (unsigned long)p.suggested_baud);
+    make_row(b, buf, on_pe_suggest);
+  }
+  make_heading(b, "DATA BITS");
+  g_pe.bits = make_dropdown(b, "8\n7\n6\n5", (uint32_t)(8 - std::max<int>(5, std::min<int>(8, p.data_bits))));
+  make_heading(b, "PARITY");
+  g_pe.parity = make_dropdown(b, "None\nEven\nOdd", p.parity == 'E' ? 1 : p.parity == 'O' ? 2 : 0);
+  make_heading(b, "STOP BITS");
+  g_pe.stop = make_dropdown(b, "1\n2", p.stop_bits == 2 ? 1 : 0);
+  make_button(b, "Apply now", on_pe_apply);
+  make_label(b, &lv_font_montserrat_16, kMuted, "Apply now changes the port until the next restart.");
+  make_button(b, "Save as default", on_pe_save);
+  make_label(b, &lv_font_montserrat_16, kMuted, "Save as default keeps it after a restart.");
+}
+
+void on_port_card(lv_event_t* e) {
+  open_port_editor((size_t)(uintptr_t)lv_event_get_user_data(e));
+}
+
+lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc, size_t idx) {
   pc.card = lv_obj_create(parent);
   lv_obj_set_width(pc.card, lv_pct(100));
   lv_obj_set_height(pc.card, LV_SIZE_CONTENT);
   lv_obj_set_style_bg_color(pc.card, kPanel, 0);
+  lv_obj_set_style_bg_color(pc.card, kPressed, LV_STATE_PRESSED);
   lv_obj_set_style_border_color(pc.card, kBorder, 0);
   lv_obj_set_style_border_width(pc.card, 1, 0);
   lv_obj_set_style_radius(pc.card, 6, 0);
@@ -928,6 +1382,8 @@ lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc) {
   lv_obj_set_style_pad_row(pc.card, 2, 0);
   lv_obj_set_flex_flow(pc.card, LV_FLEX_FLOW_COLUMN);
   lv_obj_remove_flag(pc.card, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(pc.card, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(pc.card, on_port_card, LV_EVENT_CLICKED, (void*)(uintptr_t)idx);
 
   lv_obj_t* row = lv_obj_create(pc.card);
   lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
@@ -938,11 +1394,13 @@ lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc) {
   lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
 
   pc.dot = lv_obj_create(row);
   lv_obj_set_size(pc.dot, 12, 12);
   lv_obj_set_style_radius(pc.dot, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_border_width(pc.dot, 0, 0);
+  lv_obj_remove_flag(pc.dot, LV_OBJ_FLAG_CLICKABLE);
 
   pc.name = lv_label_create(row);
   lv_obj_set_style_text_font(pc.name, &lv_font_montserrat_20, 0);
@@ -955,6 +1413,226 @@ lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc) {
   pc.baud = make_label(pc.card, &lv_font_montserrat_16, kText, "");
   pc.counters = make_label(pc.card, &lv_font_montserrat_16, kMuted, "");
   return pc.card;
+}
+
+void update_ports(const std::vector<wlc::ui::PortRow>& ports) {
+  show(g_ports_empty, ports.empty());
+  if (g_port_cards.size() != ports.size()) {
+    for (auto& pc : g_port_cards) lv_obj_delete(pc.card);
+    g_port_cards.clear();
+    for (size_t i = 0; i < ports.size(); i++) {
+      PortCard pc{};
+      make_port_card(g_ports_page, pc, i);
+      g_port_cards.push_back(pc);
+    }
+  }
+  char buf[64];
+  for (size_t i = 0; i < ports.size(); i++) {
+    const auto& p = ports[i];
+    auto& pc = g_port_cards[i];
+    set_text(pc.name, port_short(p.path));
+    set_text(pc.state, p.online ? "ONLINE  " LV_SYMBOL_RIGHT : "OFFLINE  " LV_SYMBOL_RIGHT);
+    lv_obj_set_style_text_color(pc.state, p.online ? kGood : kMuted, 0);
+    lv_obj_set_style_bg_color(pc.dot, p.online ? kGood : kOff, 0);
+    snprintf(buf, sizeof(buf), "%lu %u%c%u", (unsigned long)p.baud, p.data_bits, p.parity ? p.parity : 'N',
+             p.stop_bits);
+    set_text(pc.baud, buf);
+    if (p.online) {
+      set_text(pc.counters, "Rx " + fmt_bytes(p.rx_bytes) + "   Tx " + fmt_bytes(p.tx_bytes));
+    } else {
+      set_text(pc.counters, "Rx --   Tx --");
+    }
+  }
+}
+
+// ----- More: Display and sound -----
+void on_bright(lv_event_t* e) {
+  g_bright_level = (uint8_t)lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e));
+  prefs_save();
+  g_lcd.setBrightness(bright_on());
+}
+const uint32_t kOffOpts[] = {60000, 120000, 300000, 600000, 0};
+void on_off_after(lv_event_t* e) {
+  g_off_after_ms = kOffOpts[lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e))];
+  prefs_save();
+}
+void on_volume(lv_event_t* e) {
+  g_volume = (uint8_t)lv_dropdown_get_selected((lv_obj_t*)lv_event_get_target(e));
+  prefs_save();
+}
+void tone_now();
+void on_test_beep(lv_event_t*) { tone_now(); }
+
+void open_display_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("Display and sound");
+  make_heading(b, "BRIGHTNESS");
+  lv_obj_t* d = make_dropdown(b, "Low\nMedium\nHigh", g_bright_level);
+  lv_obj_add_event_cb(d, on_bright, LV_EVENT_VALUE_CHANGED, nullptr);
+  make_heading(b, "SCREEN OFF AFTER");
+  uint32_t sel = 4;
+  for (uint32_t i = 0; i < 5; i++) if (kOffOpts[i] == g_off_after_ms) sel = i;
+  d = make_dropdown(b, "1 minute\n2 minutes\n5 minutes\n10 minutes\nNever", sel);
+  lv_obj_add_event_cb(d, on_off_after, LV_EVENT_VALUE_CHANGED, nullptr);
+  make_label(b, &lv_font_montserrat_16, kMuted, "The screen dims first. A tap wakes it.");
+  make_heading(b, "FIND-ME BEEP");
+  d = make_dropdown(b, "Off\nLow\nMedium\nHigh", g_volume);
+  lv_obj_add_event_cb(d, on_volume, LV_EVENT_VALUE_CHANGED, nullptr);
+  make_label(b, &lv_font_montserrat_16, kMuted, "Plays when the app asks the board to identify itself.");
+  make_button(b, "Test beep", on_test_beep);
+}
+
+// ----- More: USB mode (protected, reboots) -----
+void pick_usb(const char* role, const char* label) {
+  if (g_last.usb_role == role) {
+    toast("Already in that mode");
+    return;
+  }
+  std::string what = std::string("Switch USB to ") + label + ".\nThe board restarts. Keep the change on the Home screen afterwards, or it rolls back.";
+  std::string patch = std::string("{\"usb_role\":\"") + role + "\"}";
+  require_boot(what, [patch]() {
+    if (stage(patch, false, "Restarting to switch USB mode...")) close_sub();
+  });
+}
+void on_usb_device(lv_event_t*) { pick_usb("device_composite", "computer or phone"); }
+void on_usb_host(lv_event_t*) { pick_usb("otg_host_vcp", "console cables"); }
+
+void open_usb_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("USB mode");
+  const bool dev = g_last.usb_role == "device_composite";
+  make_row(b, dev ? LV_SYMBOL_OK " Computer or phone" : "Computer or phone", on_usb_device);
+  make_label(b, &lv_font_montserrat_16, kMuted, "The PC or phone gets a serial port and a network link (198.18.42.1). Also powers and charges the board.");
+  make_row(b, g_last.usb_role == "otg_host_vcp" ? LV_SYMBOL_OK " Console cables" : "Console cables", on_usb_host);
+  make_label(b, &lv_font_montserrat_16, kWarn, "USB console cables plug in here. The computer loses its USB link. Bluetooth keeps working.");
+  make_label(b, &lv_font_montserrat_16, kMuted, "Needs a BOOT button press. The board restarts.");
+}
+
+// ----- More: Connection mode (protected) -----
+void pick_mode(const char* mode, const char* label) {
+  if (g_last.deployment_mode == mode) {
+    toast("Already in that mode");
+    return;
+  }
+  std::string what = std::string("Switch to ") + label + ".\nKeep the change on the Home screen within 90 s, or it rolls back.";
+  std::string patch = std::string("{\"deployment_mode\":\"") + mode + "\"}";
+  require_boot(what, [patch]() {
+    if (stage(patch, false, nullptr)) {
+      close_sub();
+      lv_tabview_set_active(g_tabs, kTabHome, LV_ANIM_OFF);
+    }
+  });
+}
+void on_mode_ble(lv_event_t*) { pick_mode("usb_ble", "Bluetooth and cable only"); }
+void on_mode_hotspot(lv_event_t*) {
+  if (!g_last.hotspot_ready) { toast("Set up the hotspot on the setup page first", kWarn); return; }
+  pick_mode("hotspot", "its own hotspot");
+}
+void on_mode_wifi(lv_event_t*) {
+  if (!g_last.wifi_ready) { toast("Add a Wi-Fi network on the setup page first", kWarn); return; }
+  pick_mode("lan_oob", "your Wi-Fi");
+}
+
+void open_mode_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("Connection mode");
+  const std::string& m = g_last.deployment_mode;
+  make_row(b, m == "usb_ble" ? LV_SYMBOL_OK " Bluetooth and cable" : "Bluetooth and cable", on_mode_ble);
+  make_label(b, &lv_font_montserrat_16, kMuted, "Wi-Fi off.");
+  std::string hs = std::string(m == "hotspot" ? LV_SYMBOL_OK " " : "") + "Own hotspot";
+  lv_obj_t* r = make_row(b, hs.c_str(), on_mode_hotspot);
+  if (!g_last.hotspot_ready) lv_obj_set_style_text_color(lv_obj_get_child(r, 0), kMuted, 0);
+  make_label(b, &lv_font_montserrat_16, kMuted,
+             g_last.hotspot_ready ? ("Network " + g_last.ap_ssid).c_str() : "Not set up yet.");
+  std::string wf = std::string(m == "lan_oob" ? LV_SYMBOL_OK " " : "") + "Join Wi-Fi";
+  r = make_row(b, wf.c_str(), on_mode_wifi);
+  if (!g_last.wifi_ready) lv_obj_set_style_text_color(lv_obj_get_child(r, 0), kMuted, 0);
+  make_label(b, &lv_font_montserrat_16, kMuted,
+             g_last.wifi_ready ? ("Network " + g_last.sta_ssid).c_str() : "Not set up yet.");
+  make_label(b, &lv_font_montserrat_16, kMuted, "Wi-Fi names and passwords are set on the setup page, not here. Needs a BOOT button press.");
+}
+
+// ----- More: Bluetooth range and status light (low risk) -----
+void on_long_range(lv_event_t* e) {
+  const bool on = lv_obj_has_state((lv_obj_t*)lv_event_get_target(e), LV_STATE_CHECKED);
+  stage(on ? "{\"ble_long_range\":true}" : "{\"ble_long_range\":false}", true,
+        on ? LV_SYMBOL_OK " Long range on. Applies to the next connection." : LV_SYMBOL_OK " Long range off");
+}
+void open_ble_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("Bluetooth range");
+  make_switch_row(b, "Long range", g_last.ble_long_range, on_long_range);
+  make_label(b, &lv_font_montserrat_16, kMuted,
+             "Long range reaches further but is slower. The phone must support Bluetooth Coded PHY.");
+}
+
+void on_led(lv_event_t* e) {
+  const bool on = lv_obj_has_state((lv_obj_t*)lv_event_get_target(e), LV_STATE_CHECKED);
+  stage(on ? "{\"stealth_led\":false}" : "{\"stealth_led\":true}", true,
+        on ? LV_SYMBOL_OK " Status light on" : LV_SYMBOL_OK " Status light off");
+}
+void open_led_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("Status light");
+  make_switch_row(b, "Status light", !g_last.stealth_led, on_led);
+  make_label(b, &lv_font_montserrat_16, kMuted, "When off, the LED stays dark except when the app asks the board to identify itself.");
+}
+
+// ----- More: Device info -----
+lv_obj_t* g_info_lbl = nullptr;
+void refresh_info() {
+  if (!g_info_lbl) return;
+  const uint32_t up = millis() / 1000;
+  char buf[420];
+  snprintf(buf, sizeof(buf),
+           "Firmware\n  %s\nSerial\n  %s\nName\n  %s\nBoard\n  %s\nUptime\n  %lud %luh %lum\n"
+           "Free memory\n  %u KB internal, %u KB PSRAM\nLast restart\n  %s\nBattery\n  %.2f V%s",
+           g_last.fw_version.c_str(), g_last.serial.c_str(),
+           g_last.hostname.empty() ? "(not set up)" : g_last.hostname.c_str(),
+           kScreenW == 320 ? "ES3C35P 3.5 inch" : "ES3C28P 2.8 inch",
+           (unsigned long)(up / 86400), (unsigned long)(up / 3600 % 24), (unsigned long)(up / 60 % 60),
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+           reset_reason_text((int)esp_reset_reason()), g_bat.v,
+           g_bat.full_or_none ? ", full or not connected" : g_bat.charging ? ", charging" : "");
+  set_text(g_info_lbl, buf);
+}
+void open_info_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("Device info");
+  g_info_lbl = make_label(b, &lv_font_montserrat_20, kText, "");
+  refresh_info();
+  g_sub_refresh = refresh_info;
+}
+
+// ----- More: Setup and pairing -----
+lv_obj_t* g_setup_text = nullptr;
+void refresh_setup() {
+  if (!g_setup_text) return;
+  if (g_last.provisioned) {
+    set_text(g_setup_text, LV_SYMBOL_OK " Set up.\n\nTo add it to the app, tap Show pairing QR and scan it.");
+  } else {
+    set_text(g_setup_text,
+             "Not set up yet.\n\n"
+             "1. Plug USB-C into a computer.\n"
+             "2. Open the setup page in Chrome or Edge. Tap Show setup link to scan it.\n"
+             "3. Run only Provision. Pick the USB role for a laptop or phone (198.18.42.1), not USB host.\n"
+             "4. Come back. Tap Show pairing QR.");
+  }
+}
+void open_setup_page(lv_event_t*) {
+  lv_obj_t* b = open_sub("Setup and pairing");
+  g_setup_text = make_label(b, &lv_font_montserrat_20, kText, "");
+  refresh_setup();
+  g_sub_refresh = refresh_setup;
+  make_label(b, &lv_font_montserrat_16, kMuted, ("Serial " + g_last.serial).c_str());
+  if (!g_last.provisioned) make_button(b, "Show setup link", on_setup_link);
+  lv_obj_t* q = make_button(b, "Show pairing QR", on_pairing_qr);
+  set_button_inactive(q, !g_last.provisioned);
+}
+
+// ----- More: Calibrate, Reboot -----
+void on_calibrate(lv_event_t*) { g_cal_requested = true; }
+
+void on_reboot(lv_event_t*) {
+  require_boot("Restart the board.\nConsole sessions drop for about 10 seconds.", []() {
+    toast("Restarting...");
+    if (g_actions.reboot) g_actions.reboot();
+  });
 }
 
 void build_ui() {
@@ -976,7 +1654,7 @@ void build_ui() {
   g_host_lbl = lv_label_create(bar);
   lv_obj_set_style_text_font(g_host_lbl, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(g_host_lbl, kText, 0);
-  lv_obj_set_width(g_host_lbl, 150);
+  lv_obj_set_width(g_host_lbl, kScreenW - 110);
   lv_label_set_long_mode(g_host_lbl, LV_LABEL_LONG_DOT);  // never push the battery off
   lv_label_set_text(g_host_lbl, "");
   lv_obj_align(g_host_lbl, LV_ALIGN_LEFT_MID, 0, 0);
@@ -997,7 +1675,7 @@ void build_ui() {
   lv_obj_t* home = lv_tabview_add_tab(g_tabs, LV_SYMBOL_HOME "\nHome");
   lv_obj_t* ports = lv_tabview_add_tab(g_tabs, LV_SYMBOL_LIST "\nPorts");
   lv_obj_t* conn = lv_tabview_add_tab(g_tabs, LV_SYMBOL_BLUETOOTH "\nConn");
-  lv_obj_t* setup = lv_tabview_add_tab(g_tabs, LV_SYMBOL_SETTINGS "\nSetup");
+  lv_obj_t* more = lv_tabview_add_tab(g_tabs, LV_SYMBOL_SETTINGS "\nMore");
 
   lv_obj_t* tab_bar = lv_tabview_get_tab_bar(g_tabs);
   lv_obj_set_style_bg_color(tab_bar, kPanel, 0);
@@ -1020,23 +1698,31 @@ void build_ui() {
 
   // Home
   style_page(home);
-  g_confirm_banner = make_label(home, &lv_font_montserrat_20, kWarn, "");
-  lv_obj_set_style_border_color(g_confirm_banner, kWarn, 0);
-  lv_obj_set_style_border_width(g_confirm_banner, 2, 0);
-  lv_obj_set_style_radius(g_confirm_banner, 6, 0);
-  lv_obj_set_style_pad_all(g_confirm_banner, 6, 0);
-  show(g_confirm_banner, false);
+  g_confirm_box = lv_obj_create(home);
+  lv_obj_set_size(g_confirm_box, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(g_confirm_box, kPanel, 0);
+  lv_obj_set_style_border_color(g_confirm_box, kWarn, 0);
+  lv_obj_set_style_border_width(g_confirm_box, 2, 0);
+  lv_obj_set_style_radius(g_confirm_box, 6, 0);
+  lv_obj_set_style_pad_all(g_confirm_box, 8, 0);
+  lv_obj_set_style_pad_row(g_confirm_box, 8, 0);
+  lv_obj_set_flex_flow(g_confirm_box, LV_FLEX_FLOW_COLUMN);
+  lv_obj_remove_flag(g_confirm_box, LV_OBJ_FLAG_SCROLLABLE);
+  g_confirm_text = make_label(g_confirm_box, &lv_font_montserrat_16, kWarn, "");
+  g_keep_btn = make_button(g_confirm_box, "Keep change", on_keep);
+  lv_obj_set_style_bg_color(g_keep_btn, kGood, 0);
+  g_undo_btn = make_button(g_confirm_box, "Undo", on_undo);
+  lv_obj_set_style_bg_color(g_undo_btn, kWarn, 0);
+  show(g_confirm_box, false);
   g_home_state = make_label(home, &lv_font_montserrat_28, kWarn, "Starting");
-  g_home_setup_link = make_link(home, "Tap Setup for steps", on_go_setup);
+  g_home_setup_link = make_link(home, "Tap for setup steps", open_setup_page);
   show(g_home_setup_link, false);
   g_home_rows = make_label(home, &lv_font_montserrat_20, kText, "");
-  g_find_btn = make_button(home, "Find this device", on_find, &g_find_btn_lbl);
-  g_find_status = make_label(home, &lv_font_montserrat_16, kText, "");
-  show(g_find_status, false);
 
   // Ports
   style_page(ports);
   g_ports_page = ports;
+  make_label(ports, &lv_font_montserrat_16, kMuted, "Tap a port to change its settings.");
   g_ports_empty = make_label(ports, &lv_font_montserrat_20, kText,
                              "No serial ports found.\nCheck the cable and the console adapter.");
   show(g_ports_empty, false);
@@ -1048,80 +1734,32 @@ void build_ui() {
   g_conn_ble = make_label(conn, &lv_font_montserrat_20, kText, "");
   make_heading(conn, "USB");
   g_conn_usb = make_label(conn, &lv_font_montserrat_20, kText, "");
+  make_heading(conn, "WI-FI");
+  g_conn_net = make_label(conn, &lv_font_montserrat_20, kText, "");
   make_heading(conn, "SSH");
   g_conn_ssh = make_label(conn, &lv_font_montserrat_20, kText, "");
-  g_conn_qr_note = make_label(conn, &lv_font_montserrat_16, kWarn, "Set up first. See the Setup tab.");
+  g_conn_qr_note = make_label(conn, &lv_font_montserrat_16, kWarn, "Set up first. See More, then Setup and pairing.");
   g_conn_qr_btn = make_button(conn, "Show pairing QR", on_pairing_qr);
+  g_conn_ssh_qr_btn = make_button(conn, "SSH login QR", on_ssh_qr);
+  g_conn_web_qr_btn = make_button(conn, "Browser console QR", on_web_qr);
 
-  // Setup
-  style_page(setup);
-  g_setup_text = make_label(setup, &lv_font_montserrat_20, kText, "");
-  g_setup_serial = make_label(setup, &lv_font_montserrat_16, kMuted, "");
-  g_setup_link_btn = make_button(setup, "Show setup link", on_setup_link);
-  g_setup_qr_note = make_label(setup, &lv_font_montserrat_16, kWarn, "Finish the steps above first.");
-  g_setup_qr_btn = make_button(setup, "Show pairing QR", on_pairing_qr);
-  make_button(setup, "Calibrate touch", on_calibrate);
-  make_label(setup, &lv_font_montserrat_16, kMuted,
-             "If taps land in the wrong place, hold a finger anywhere on the screen for 8 seconds.");
+  // More
+  style_page(more);
+  make_row(more, LV_SYMBOL_IMAGE "  Display and sound", open_display_page);
+  make_row(more, LV_SYMBOL_USB "  USB mode", open_usb_page);
+  make_row(more, LV_SYMBOL_WIFI "  Connection mode", open_mode_page);
+  make_row(more, LV_SYMBOL_BLUETOOTH "  Bluetooth range", open_ble_page);
+  make_row(more, LV_SYMBOL_EYE_OPEN "  Status light", open_led_page);
+  make_row(more, LV_SYMBOL_LIST "  Device info", open_info_page);
+  make_row(more, LV_SYMBOL_SETTINGS "  Setup and pairing", open_setup_page);
+  make_row(more, LV_SYMBOL_EDIT "  Calibrate touch", on_calibrate);
+  make_row(more, LV_SYMBOL_REFRESH "  Restart", on_reboot);
+  make_label(more, &lv_font_montserrat_16, kMuted,
+             "If taps land in the wrong place, hold a finger on the screen for 8 seconds to recalibrate.");
 
+  build_sub();
   build_qr_overlay();
-}
-
-std::string short_fp(const std::string& fp) {
-  // First and last 8 characters of the SHA256 fingerprint.
-  const std::string pfx = "SHA256:";
-  std::string body = fp.compare(0, pfx.size(), pfx) == 0 ? fp.substr(pfx.size()) : fp;
-  if (body.size() > 18) body = body.substr(0, 8) + "..." + body.substr(body.size() - 8);
-  return body;
-}
-
-std::string usb_role_text(const std::string& role) {
-  if (role == "device_composite") return "network + serial";
-  if (role == "device_hid_kvm") return "keyboard + serial";
-  if (role == "otg_host_vcp") return "host for console cables";
-  return role;
-}
-
-std::string fmt_bytes(uint64_t b) {
-  char buf[24];
-  if (b >= 1024ULL * 1024ULL) {
-    snprintf(buf, sizeof(buf), "%.1f MB", b / (1024.0 * 1024.0));
-  } else if (b >= 1024ULL) {
-    snprintf(buf, sizeof(buf), "%.1f KB", b / 1024.0);
-  } else {
-    snprintf(buf, sizeof(buf), "%lu B", (unsigned long)b);
-  }
-  return buf;
-}
-
-void update_ports(const std::vector<wlc::ui::PortRow>& ports) {
-  show(g_ports_empty, ports.empty());
-  if (g_port_cards.size() != ports.size()) {
-    for (auto& pc : g_port_cards) lv_obj_delete(pc.card);
-    g_port_cards.clear();
-    for (size_t i = 0; i < ports.size(); i++) {
-      PortCard pc{};
-      make_port_card(g_ports_page, pc);
-      g_port_cards.push_back(pc);
-    }
-  }
-  char buf[64];
-  for (size_t i = 0; i < ports.size(); i++) {
-    const auto& p = ports[i];
-    auto& pc = g_port_cards[i];
-    std::string name = p.path.rfind("/dev/", 0) == 0 ? p.path.substr(5) : p.path;
-    set_text(pc.name, name);
-    set_text(pc.state, p.online ? "ONLINE" : "OFFLINE");
-    lv_obj_set_style_text_color(pc.state, p.online ? kGood : kMuted, 0);
-    lv_obj_set_style_bg_color(pc.dot, p.online ? kGood : kOff, 0);
-    snprintf(buf, sizeof(buf), "%lu baud", (unsigned long)p.baud);
-    set_text(pc.baud, buf);
-    if (p.online) {
-      set_text(pc.counters, "Rx " + fmt_bytes(p.rx_bytes) + "   Tx " + fmt_bytes(p.tx_bytes));
-    } else {
-      set_text(pc.counters, "Rx --   Tx --");
-    }
-  }
+  build_overlays();
 }
 
 }  // namespace
@@ -1222,9 +1860,9 @@ void tone_task(void*) {
   delay(20);
   // Three rising chirps, twice: about 2.5 s of sound in total.
   for (int round = 0; round < 2 && !g_tone_abort; round++) {
-    play_tone(1500, 150, 9000);
-    play_tone(2000, 150, 9000);
-    play_tone(2600, 220, 9000);
+    play_tone(1500, 150, g_tone_amp);
+    play_tone(2000, 150, g_tone_amp);
+    play_tone(2600, 220, g_tone_amp);
     play_tone(1, 600, 0);  // silence
   }
   digitalWrite(kAmpEnGpio, HIGH);  // amp off (no idle hiss)
@@ -1247,6 +1885,24 @@ void audio_init() {
   ui_log(true, "ui: audio ready\n");
 }
 
+}  // namespace
+
+namespace {
+void tone_start() {
+  if (!g_audio_ok || g_tone_busy || g_tone_amp == 0) return;
+  g_tone_busy = true;
+  g_tone_abort = false;
+  if (xTaskCreate(tone_task, "wlc_tone", 4096, nullptr, 3, nullptr) != pdPASS) {
+    g_tone_busy = false;
+  }
+}
+void tone_now() {
+  if (g_tone_amp == 0) {
+    toast("Beep is off. Pick a volume first.", kWarn);
+    return;
+  }
+  tone_start();
+}
 }  // namespace
 
 namespace wlc {
@@ -1276,13 +1932,14 @@ static void touch_i2c_probe() {
 
 void begin(const Actions& actions) {
   g_actions = actions;
+  prefs_load();
   touch_i2c_probe();
   g_lcd.init();
   board_touch_init();
   ui_log(true, "ui: touch %s\n", touch_present() ? "ready" : "missing");
   audio_init();
   g_lcd.setRotation(0);  // portrait
-  g_lcd.setBrightness(kBrightOn);
+  g_lcd.setBrightness(bright_on());
   cal_load();
   if (!g_cal.valid && touch_present()) {
     run_touch_calibration();  // first boot
@@ -1317,14 +1974,20 @@ void begin(const Actions& actions) {
   g_last_activity_ms = millis();
 }
 
+bool consume_boot_press() {
+  if (!g_boot_waiting) return false;
+  g_boot_go = true;
+  return true;
+}
+
 void poll() {
   if (!g_disp) return;
   if (g_cal_requested) {
     g_cal_requested = false;
     close_qr();
     run_touch_calibration();
+    g_screen = ScreenState::Off;  // force a brightness refresh
     set_screen(ScreenState::On);
-    g_lcd.setBrightness(kBrightOn);
     g_swallow_touch = true;  // the last calibration tap must not press a button
     g_last_activity_ms = millis();
     lv_obj_invalidate(lv_screen_active());
@@ -1332,22 +1995,44 @@ void poll() {
   }
   const uint32_t now = millis();
 
+  // BOOT-press confirmation for risky settings
+  if (g_boot_waiting) {
+    g_last_activity_ms = now;
+    if (g_boot_go) {
+      auto action = g_boot_action;
+      boot_cancel();
+      set_screen(ScreenState::On);
+      if (action) action();
+    } else if (now >= g_boot_until) {
+      boot_cancel();
+      toast("Timed out. Nothing changed.", kWarn);
+    }
+  }
+
   // Stay awake while something needs the user's eyes.
-  const bool busy = g_qr_open || g_last.pending_confirm || (g_find_until_ms && now < g_find_until_ms);
+  const bool busy = g_qr_open || g_last.pending_confirm || g_boot_waiting;
   if (busy) g_last_activity_ms = now;
   const uint32_t idle = now - g_last_activity_ms;
-  if (idle >= kOffAfterMs) {
+  if (g_off_after_ms && idle >= g_off_after_ms) {
     set_screen(ScreenState::Off);
-  } else if (idle >= kDimAfterMs) {
+  } else if (idle >= dim_after_ms()) {
     set_screen(ScreenState::Dim);
   } else if (g_screen != ScreenState::On && !g_swallow_touch) {
     set_screen(ScreenState::On);
   }
 
-  static uint32_t last_sec = 0;
-  if (now - last_sec >= 250) {
-    last_sec = now;
-    refresh_find_ui();
+  static uint32_t last_tick = 0;
+  if (now - last_tick >= 250) {
+    last_tick = now;
+    if (g_toast_until && now >= g_toast_until) {
+      g_toast_until = 0;
+      show(g_toast, false);
+    }
+    if (g_boot_waiting) {
+      char buf[48];
+      snprintf(buf, sizeof(buf), "Cancels in %lu s", (unsigned long)((g_boot_until - now + 999) / 1000));
+      set_text(g_boot_count, buf);
+    }
     if (g_qr_open) {
       const uint32_t open_ms = now - g_qr_opened_ms;
       if (open_ms >= kQrAutoCloseMs) {
@@ -1363,15 +2048,7 @@ void poll() {
   lv_timer_handler();
 }
 
-void find_tone() {
-  if (!g_audio_ok || g_tone_busy) return;
-  g_tone_busy = true;
-  g_tone_abort = false;
-  if (xTaskCreate(tone_task, "wlc_tone", 4096, nullptr, 3, nullptr) != pdPASS) {
-    g_tone_busy = false;
-  }
-}
-
+void find_tone() { tone_start(); }
 void find_tone_stop() { g_tone_abort = true; }
 
 void update(const Snapshot& s) {
@@ -1391,23 +2068,30 @@ void update(const Snapshot& s) {
   }
   if (!g_disp) return;
   g_last = s;
-  char buf[192];
+  char buf[240];
 
   // Status bar
   set_text(g_host_lbl, s.hostname.empty() ? "wlc-console" : s.hostname);
-  // [unverified] assumes a 1:2 divider on the battery sense line; check the
-  // schematic before showing a percentage.
-  const uint32_t mv = analogReadMilliVolts(kBatteryAdcGpio) * 2;
-  snprintf(buf, sizeof(buf), "%lu.%02lu V", (unsigned long)(mv / 1000), (unsigned long)((mv % 1000) / 10));
-  set_text(g_batt_lbl, buf);
+  battery_sample(s.usb_connected);
+  set_text(g_batt_lbl, battery_text());
+  lv_obj_set_style_text_color(g_batt_lbl, g_bat.pct >= 0 && g_bat.pct < 10 ? kBad
+                                          : g_bat.pct >= 0 && g_bat.pct < 20 ? kWarn
+                                                                             : kText, 0);
 
-  // Home
+  // Home: pending change
   if (s.pending_confirm) {
-    snprintf(buf, sizeof(buf), "Config change pending. Confirm in WLAN Commander within %lu:%02lu or it rolls back.",
-             (unsigned long)(s.confirm_remaining_sec / 60), (unsigned long)(s.confirm_remaining_sec % 60));
-    set_text(g_confirm_banner, buf);
+    const unsigned m = s.confirm_remaining_sec / 60, sec = s.confirm_remaining_sec % 60;
+    if (s.pending_mine) {
+      snprintf(buf, sizeof(buf), "Check the change works. Keep it within %u:%02u or it rolls back.", m, sec);
+    } else {
+      snprintf(buf, sizeof(buf), "A change from the app is waiting. Confirm it in WLAN Commander within %u:%02u, or undo it here.", m, sec);
+    }
+    set_text(g_confirm_text, buf);
+    show(g_keep_btn, s.pending_mine);
   }
-  show(g_confirm_banner, s.pending_confirm);
+  show(g_confirm_box, s.pending_confirm);
+
+  // Home: status
   if (s.provisioned) {
     set_text(g_home_state, LV_SYMBOL_OK " Ready");
     lv_obj_set_style_text_color(g_home_state, kGood, 0);
@@ -1418,40 +2102,37 @@ void update(const Snapshot& s) {
   show(g_home_setup_link, !s.provisioned);
   size_t online = 0;
   for (const auto& p : s.ports) online += p.online ? 1 : 0;
-  snprintf(buf, sizeof(buf), "Ports online: %u of %u\nUSB: %s\nSecurity: %s",
+  snprintf(buf, sizeof(buf), "Ports online: %u of %u\nUSB: %s\nMode: %s\nSecurity: %s",
            (unsigned)online, (unsigned)s.ports.size(), usb_role_text(s.usb_role).c_str(),
-           s.security_tier == "gobag_rescue" ? "rescue" : "keys only");
+           mode_text(s.deployment_mode).c_str(), s.security_tier == "gobag_rescue" ? "rescue" : "keys only");
   set_text(g_home_rows, buf);
 
   // Ports
   update_ports(s.ports);
 
   // Conn (public information only)
-  set_text(g_conn_ble, s.hostname.empty() ? "off" : s.hostname);
+  set_text(g_conn_ble, (s.hostname.empty() ? std::string("on") : s.hostname) + (s.ble_long_range ? "\nlong range" : ""));
   set_text(g_conn_usb, usb_role_text(s.usb_role) + (s.usb_ip.empty() ? "" : "\n" + s.usb_ip));
+  if (s.deployment_mode == "hotspot") {
+    set_text(g_conn_net, "Hotspot " + s.ap_ssid + (s.active_ip.empty() ? "" : "\n" + s.active_ip));
+  } else if (s.deployment_mode == "lan_oob") {
+    set_text(g_conn_net, s.sta_ssid + (s.active_ip.empty() ? "\nconnecting..." : "\n" + s.active_ip));
+  } else {
+    set_text(g_conn_net, "off");
+  }
   if (s.provisioned) {
-    set_text(g_conn_ssh, "Port 22\nKey fingerprint\n" + short_fp(s.ssh_fingerprint));
+    snprintf(buf, sizeof(buf), "Port %u\nKey fingerprint\n%s", (unsigned)s.ssh_port, short_fp(s.ssh_fingerprint).c_str());
+    set_text(g_conn_ssh, buf);
   } else {
     set_text(g_conn_ssh, "Off until set up");
   }
   show(g_conn_qr_note, !s.provisioned);
   set_button_inactive(g_conn_qr_btn, !s.provisioned);
+  const bool have_ip = s.provisioned && !login_ip(s).empty();
+  show(g_conn_ssh_qr_btn, have_ip);
+  show(g_conn_web_qr_btn, have_ip && s.web_console_enabled);
 
-  // Setup
-  if (s.provisioned) {
-    set_text(g_setup_text, LV_SYMBOL_OK " Set up.\n\nTo add it to the app, tap Show pairing QR and scan it.");
-  } else {
-    set_text(g_setup_text,
-             "Not set up yet.\n\n"
-             "1. Plug USB-C into a computer.\n"
-             "2. Open the setup page in Chrome or Edge. Tap Show setup link to scan it.\n"
-             "3. Run only Provision. Add your SSH key.\n"
-             "4. Come back. Tap Show pairing QR.");
-  }
-  set_text(g_setup_serial, "Serial " + s.serial);
-  show(g_setup_link_btn, !s.provisioned);
-  show(g_setup_qr_note, !s.provisioned);
-  set_button_inactive(g_setup_qr_btn, !s.provisioned);
+  if (g_sub_refresh && !lv_obj_has_flag(g_sub, LV_OBJ_FLAG_HIDDEN)) g_sub_refresh();
 }
 
 }  // namespace ui
