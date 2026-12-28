@@ -53,9 +53,15 @@ void update_ui(uint64_t now_ms) {
   ui::Snapshot snap;
   const auto& c = g_cfg.active();
   snap.hostname = c.hostname;
+  snap.serial = device_serial_hex();
   snap.security_tier = c.security_tier;
   snap.provisioned = c.provisioned;
+  snap.pending_confirm = g_cfg.has_pending_confirm();
   snap.deployment_mode = c.deployment_mode;
+  snap.usb_role = c.usb_role;
+  if (c.usb_role == "device_composite") snap.usb_ip = "198.18.42.1";
+  snap.network = g_wireless.network_summary();
+  snap.ssh_fingerprint = format_ssh_sha256_fingerprint(g_cfg.host_keypair().pk.data());
   for (const auto& p : g_mux.list_ports()) {
     ui::PortRow row;
     row.path = p.path;
@@ -69,6 +75,13 @@ void update_ui(uint64_t now_ms) {
 #else
   (void)now_ms;
 #endif
+}
+
+// Identify / find-me: blink the LED and, on boards with a speaker, beep.
+// Used by the app (BLE), SSH, USB control and the touchscreen.
+void find_me(uint32_t ms) {
+  g_wireless.trigger_identify(ms);
+  ui::find_tone();
 }
 
 bool boot_window_active(uint64_t now_ms) {
@@ -212,7 +225,7 @@ void setup() {
   init_hardware_uarts();
 
   g_rpc.set_side_effects({
-      [](uint32_t ms) { g_wireless.trigger_identify(ms); },
+      [](uint32_t ms) { find_me(ms); },
 #if WLC_TARGET_S3
       [](const std::string& text, bool enter) { return g_usb_s3.hid_type(text, enter); },
 #else
@@ -235,7 +248,7 @@ void setup() {
       &g_flight_log,
       &g_rpc,
       &g_rate_limiter,
-      [](uint32_t ms) { g_wireless.trigger_identify(ms); },
+      [](uint32_t ms) { find_me(ms); },
   });
 
 #if WLC_TARGET_S3
@@ -245,7 +258,9 @@ void setup() {
   g_wireless.begin(&g_cfg, &g_mux, &g_flight_log, &g_rpc, &g_rate_limiter);
   sync_ssh_and_wireless();
 
-  ui::begin();
+  ui::begin({
+      [](uint32_t ms) { find_me(ms); },
+  });
 
   Serial.println(g_rpc.format_status_line(monotonic_ms()).c_str());
 }
