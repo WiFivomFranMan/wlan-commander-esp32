@@ -57,6 +57,7 @@ void update_ui(uint64_t now_ms) {
   snap.security_tier = c.security_tier;
   snap.provisioned = c.provisioned;
   snap.pending_confirm = g_cfg.has_pending_confirm();
+  snap.confirm_remaining_sec = g_cfg.pending_confirm_remaining_sec(now_ms);
   snap.deployment_mode = c.deployment_mode;
   snap.usb_role = c.usb_role;
   if (c.usb_role == "device_composite") snap.usb_ip = "198.18.42.1";
@@ -260,6 +261,10 @@ void setup() {
 
   ui::begin({
       [](uint32_t ms) { find_me(ms); },
+      []() {
+        g_wireless.trigger_identify(0);  // ends the blink now
+        ui::find_tone_stop();
+      },
   });
 
   Serial.println(g_rpc.format_status_line(monotonic_ms()).c_str());

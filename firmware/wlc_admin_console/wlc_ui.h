@@ -46,6 +46,7 @@ struct Snapshot {
   std::string security_tier;
   bool provisioned = false;
   bool pending_confirm = false;
+  uint32_t confirm_remaining_sec = 0;  // 90 s commit-confirm window
   std::string deployment_mode;
   std::string usb_role;
   std::string usb_ip;            // set when the USB network adapter is up
@@ -57,6 +58,7 @@ struct Snapshot {
 // Low-risk actions the screen may trigger.
 struct Actions {
   std::function<void(uint32_t ms)> identify;
+  std::function<void()> stop_identify;
 };
 
 #if WLC_HAS_UI
@@ -64,11 +66,13 @@ void begin(const Actions& actions);  // display, touch, LVGL, screens
 void update(const Snapshot& snap);   // call about once per second
 void poll();                         // call every loop() pass
 void find_tone();                    // play the find-me beeps (non-blocking)
+void find_tone_stop();               // cut the beeps short
 #else
 inline void begin(const Actions&) {}
 inline void update(const Snapshot&) {}
 inline void poll() {}
 inline void find_tone() {}
+inline void find_tone_stop() {}
 #endif
 
 }  // namespace ui

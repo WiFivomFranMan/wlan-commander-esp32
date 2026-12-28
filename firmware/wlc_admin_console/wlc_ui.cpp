@@ -20,6 +20,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 // Pins from docs/es3c28p-hardware.md (LCDWiki ES3C28P page). Not yet checked
 // against the schematic or a real board.
@@ -130,11 +131,25 @@ alignas(4) uint8_t* g_buf2 = nullptr;
 const lv_color_t kBg = lv_color_hex(0x000000);
 const lv_color_t kPanel = lv_color_hex(0x16181C);
 const lv_color_t kText = lv_color_hex(0xFFFFFF);
-const lv_color_t kMuted = lv_color_hex(0xC8CDD3);
+const lv_color_t kTabText = lv_color_hex(0xE0E0E0);
+const lv_color_t kMuted = lv_color_hex(0xB0B0B0);
 const lv_color_t kAccent = lv_color_hex(0x3FA9F5);
+const lv_color_t kPressed = lv_color_hex(0x2B7FBF);
 const lv_color_t kGood = lv_color_hex(0x4CD964);
 const lv_color_t kWarn = lv_color_hex(0xFFC107);
-const lv_color_t kBad = lv_color_hex(0xFF5A5A);
+const lv_color_t kOff = lv_color_hex(0x707070);
+const lv_color_t kBorder = lv_color_hex(0x3A3D42);
+
+constexpr int kTabHome = 0;
+constexpr int kTabSetup = 3;
+constexpr uint32_t kFindMs = 10000;
+constexpr uint32_t kDimAfterMs = 30000;
+constexpr uint32_t kOffAfterMs = 120000;
+constexpr uint8_t kBrightOn = 255;
+constexpr uint8_t kBrightDim = 40;
+constexpr uint32_t kQrGraceMs = 1000;
+constexpr uint32_t kQrAutoCloseMs = 60000;
+const char* kSetupUrl = "https://wlancommander.com/sensors/esp32-s3/flash/";
 
 wlc::ui::Actions g_actions;
 wlc::ui::Snapshot g_last;
@@ -143,21 +158,53 @@ wlc::ui::Snapshot g_last;
 lv_obj_t* g_host_lbl = nullptr;
 lv_obj_t* g_batt_lbl = nullptr;
 // Home
-lv_obj_t* g_home_state = nullptr;
-lv_obj_t* g_home_rows = nullptr;
 lv_obj_t* g_confirm_banner = nullptr;
+lv_obj_t* g_home_state = nullptr;
+lv_obj_t* g_home_setup_link = nullptr;
+lv_obj_t* g_home_rows = nullptr;
+lv_obj_t* g_find_btn = nullptr;
+lv_obj_t* g_find_btn_lbl = nullptr;
+lv_obj_t* g_find_status = nullptr;
+uint32_t g_find_until_ms = 0;
+uint32_t g_find_done_ms = 0;
 // Ports
-lv_obj_t* g_ports_list = nullptr;
+lv_obj_t* g_ports_page = nullptr;
+lv_obj_t* g_ports_empty = nullptr;
+struct PortCard {
+  lv_obj_t* card;
+  lv_obj_t* dot;
+  lv_obj_t* name;
+  lv_obj_t* state;
+  lv_obj_t* baud;
+  lv_obj_t* counters;
+};
+std::vector<PortCard> g_port_cards;
 // Conn
-lv_obj_t* g_conn_rows = nullptr;
+lv_obj_t* g_conn_ble = nullptr;
+lv_obj_t* g_conn_usb = nullptr;
+lv_obj_t* g_conn_ssh = nullptr;
+lv_obj_t* g_conn_qr_note = nullptr;
 lv_obj_t* g_conn_qr_btn = nullptr;
 // Setup
 lv_obj_t* g_setup_text = nullptr;
+lv_obj_t* g_setup_serial = nullptr;
+lv_obj_t* g_setup_qr_note = nullptr;
 lv_obj_t* g_setup_qr_btn = nullptr;
+lv_obj_t* g_setup_link_btn = nullptr;
 // QR overlay
 lv_obj_t* g_qr_overlay = nullptr;
 lv_obj_t* g_qr = nullptr;
+lv_obj_t* g_qr_title = nullptr;
 lv_obj_t* g_qr_caption = nullptr;
+lv_obj_t* g_qr_countdown = nullptr;
+uint32_t g_qr_opened_ms = 0;
+bool g_qr_open = false;
+
+// Screen power
+enum class ScreenState { On, Dim, Off };
+ScreenState g_screen = ScreenState::On;
+uint32_t g_last_activity_ms = 0;
+bool g_swallow_touch = false;  // first touch on a dim or dark screen only wakes it
 
 void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
   const int32_t w = area->x2 - area->x1 + 1;
@@ -170,9 +217,28 @@ void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
   lv_display_flush_ready(disp);
 }
 
+void set_screen(ScreenState st) {
+  if (st == g_screen) return;
+  g_screen = st;
+  g_lcd.setBrightness(st == ScreenState::On ? kBrightOn : st == ScreenState::Dim ? kBrightDim : 0);
+}
+
 void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
   int32_t x = 0, y = 0;
-  if (g_lcd.getTouch(&x, &y)) {
+  const bool pressed = g_lcd.getTouch(&x, &y);
+  if (pressed) {
+    g_last_activity_ms = millis();
+    if (g_screen != ScreenState::On) {
+      set_screen(ScreenState::On);
+      g_swallow_touch = true;
+    }
+  }
+  if (g_swallow_touch) {
+    if (!pressed) g_swallow_touch = false;
+    data->state = LV_INDEV_STATE_RELEASED;
+    return;
+  }
+  if (pressed) {
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = x;
     data->point.y = y;
@@ -190,6 +256,15 @@ void set_text(lv_obj_t* lbl, const std::string& text) {
   lv_label_set_text(lbl, text.c_str());
 }
 
+void show(lv_obj_t* o, bool visible) {
+  if (!o) return;
+  if (visible) {
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
 lv_obj_t* make_label(lv_obj_t* parent, const lv_font_t* font, lv_color_t color, const char* text) {
   lv_obj_t* l = lv_label_create(parent);
   lv_obj_set_style_text_font(l, font, 0);
@@ -200,17 +275,51 @@ lv_obj_t* make_label(lv_obj_t* parent, const lv_font_t* font, lv_color_t color, 
   return l;
 }
 
-lv_obj_t* make_button(lv_obj_t* parent, const char* text, lv_event_cb_t cb) {
+lv_obj_t* make_heading(lv_obj_t* parent, const char* text) {
+  return make_label(parent, &lv_font_montserrat_16, kAccent, text);
+}
+
+lv_obj_t* make_button(lv_obj_t* parent, const char* text, lv_event_cb_t cb, lv_obj_t** label_out = nullptr) {
   lv_obj_t* b = lv_button_create(parent);
   lv_obj_set_size(b, lv_pct(100), 52);
   lv_obj_set_style_bg_color(b, kAccent, 0);
+  lv_obj_set_style_bg_color(b, kPressed, LV_STATE_PRESSED);
   lv_obj_set_style_radius(b, 8, 0);
+  lv_obj_set_style_shadow_width(b, 0, 0);
   lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
   lv_obj_t* l = lv_label_create(b);
   lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(l, kBg, 0);
   lv_label_set_text(l, text);
   lv_obj_center(l);
+  if (label_out) *label_out = l;
+  return b;
+}
+
+// Looks disabled but still takes taps, so a tap can explain or redirect.
+void set_button_inactive(lv_obj_t* b, bool inactive) {
+  if (!b) return;
+  lv_obj_set_style_bg_color(b, inactive ? kBorder : kAccent, 0);
+  lv_obj_t* l = lv_obj_get_child(b, 0);
+  if (l) lv_obj_set_style_text_color(l, inactive ? kMuted : kBg, 0);
+}
+
+lv_obj_t* make_link(lv_obj_t* parent, const char* text, lv_event_cb_t cb) {
+  lv_obj_t* b = lv_button_create(parent);
+  lv_obj_set_size(b, lv_pct(100), 48);
+  lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_bg_color(b, kPanel, LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+  lv_obj_set_style_shadow_width(b, 0, 0);
+  lv_obj_set_style_border_width(b, 0, 0);
+  lv_obj_set_style_pad_all(b, 0, 0);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* l = lv_label_create(b);
+  lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(l, kAccent, 0);
+  lv_obj_set_style_text_decor(l, LV_TEXT_DECOR_UNDERLINE, 0);
+  lv_label_set_text(l, text);
+  lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
   return b;
 }
 
@@ -218,8 +327,13 @@ void style_page(lv_obj_t* page) {
   lv_obj_set_style_bg_color(page, kBg, 0);
   lv_obj_set_style_bg_opa(page, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(page, 10, 0);
-  lv_obj_set_style_pad_row(page, 10, 0);
+  lv_obj_set_style_pad_row(page, 8, 0);
   lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
+  // Always show a thin scrollbar so content below the fold is discoverable.
+  lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_ON);
+  lv_obj_set_style_width(page, 3, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_color(page, kMuted, LV_PART_SCROLLBAR);
+  lv_obj_set_style_bg_opa(page, LV_OPA_COVER, LV_PART_SCROLLBAR);
 }
 
 // Same compact payload the browser provisioner puts in its pairing QR
@@ -241,20 +355,79 @@ std::string pairing_payload(const wlc::ui::Snapshot& s) {
          "\",\"deployment_mode\":\"" + json_escape(s.deployment_mode) + "\"}";
 }
 
-void on_qr_close(lv_event_t*) {
-  if (g_qr_overlay) lv_obj_add_flag(g_qr_overlay, LV_OBJ_FLAG_HIDDEN);
-}
-
-void on_show_qr(lv_event_t*) {
-  if (!g_qr_overlay || !g_last.provisioned) return;
-  const std::string payload = pairing_payload(g_last);
+void open_qr(const std::string& payload, const std::string& title, const std::string& caption) {
+  if (!g_qr_overlay) return;
   lv_qrcode_update(g_qr, payload.data(), payload.size());
-  set_text(g_qr_caption, g_last.hostname + "\nScan in the WLAN Commander app\nTap anywhere to close");
-  lv_obj_remove_flag(g_qr_overlay, LV_OBJ_FLAG_HIDDEN);
+  set_text(g_qr_title, title);
+  set_text(g_qr_caption, caption);
+  set_text(g_qr_countdown, "Tap to close");
+  g_qr_opened_ms = millis();
+  g_qr_open = true;
+  show(g_qr_overlay, true);
 }
 
-void on_identify(lv_event_t*) {
-  if (g_actions.identify) g_actions.identify(10000);
+void close_qr() {
+  g_qr_open = false;
+  show(g_qr_overlay, false);
+}
+
+void on_qr_tap(lv_event_t*) {
+  // Grace period so a bump while aiming the phone does not close it.
+  if (millis() - g_qr_opened_ms < kQrGraceMs) return;
+  close_qr();
+}
+
+void on_pairing_qr(lv_event_t*) {
+  if (!g_last.provisioned) {
+    lv_tabview_set_active(g_tabs, kTabSetup, LV_ANIM_OFF);
+    return;
+  }
+  open_qr(pairing_payload(g_last), "Scan in WLAN Commander", g_last.hostname);
+}
+
+void on_setup_link(lv_event_t*) {
+  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nUse only the Provision step.");
+}
+
+void on_go_setup(lv_event_t*) { lv_tabview_set_active(g_tabs, kTabSetup, LV_ANIM_OFF); }
+
+void on_find(lv_event_t*) {
+  if (g_find_until_ms && millis() < g_find_until_ms) {
+    // Running: this press is Stop.
+    if (g_actions.stop_identify) g_actions.stop_identify();
+    g_find_until_ms = 0;
+    g_find_done_ms = 0;
+    return;
+  }
+  if (g_actions.identify) g_actions.identify(kFindMs);
+  g_find_until_ms = millis() + kFindMs;
+  g_find_done_ms = 0;
+}
+
+void refresh_find_ui() {
+  const uint32_t now = millis();
+  if (g_find_until_ms && now < g_find_until_ms) {
+    char buf[40];
+    snprintf(buf, sizeof(buf), "Blinking... %lu s", (unsigned long)((g_find_until_ms - now + 999) / 1000));
+    set_text(g_find_status, buf);
+    set_text(g_find_btn_lbl, "Stop");
+    lv_obj_set_style_bg_color(g_find_btn, kWarn, 0);
+    show(g_find_status, true);
+    return;
+  }
+  if (g_find_until_ms) {  // just finished
+    g_find_until_ms = 0;
+    g_find_done_ms = now;
+  }
+  set_text(g_find_btn_lbl, "Find this device");
+  lv_obj_set_style_bg_color(g_find_btn, kAccent, 0);
+  if (g_find_done_ms && now - g_find_done_ms < 3000) {
+    set_text(g_find_status, LV_SYMBOL_OK " Done");
+    show(g_find_status, true);
+  } else {
+    g_find_done_ms = 0;
+    show(g_find_status, false);
+  }
 }
 
 void build_qr_overlay() {
@@ -263,29 +436,81 @@ void build_qr_overlay() {
   lv_obj_set_pos(g_qr_overlay, 0, 0);
   lv_obj_set_style_radius(g_qr_overlay, 0, 0);
   lv_obj_set_style_border_width(g_qr_overlay, 0, 0);
+  lv_obj_set_style_pad_all(g_qr_overlay, 0, 0);
   lv_obj_set_style_bg_color(g_qr_overlay, lv_color_hex(0xFFFFFF), 0);
   lv_obj_set_style_bg_opa(g_qr_overlay, LV_OPA_COVER, 0);
   lv_obj_remove_flag(g_qr_overlay, LV_OBJ_FLAG_SCROLLABLE);
   lv_obj_add_flag(g_qr_overlay, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_add_event_cb(g_qr_overlay, on_qr_close, LV_EVENT_CLICKED, nullptr);
+  lv_obj_add_event_cb(g_qr_overlay, on_qr_tap, LV_EVENT_CLICKED, nullptr);
 
+  // 200 px code leaves a 20 px quiet zone each side on the 240 px screen.
   g_qr = lv_qrcode_create(g_qr_overlay);
-  lv_qrcode_set_size(g_qr, 210);
+  lv_qrcode_set_size(g_qr, 200);
   lv_qrcode_set_dark_color(g_qr, lv_color_hex(0x000000));
   lv_qrcode_set_light_color(g_qr, lv_color_hex(0xFFFFFF));
-  lv_obj_align(g_qr, LV_ALIGN_TOP_MID, 0, 14);
+  lv_obj_align(g_qr, LV_ALIGN_TOP_MID, 0, 20);
   lv_obj_remove_flag(g_qr, LV_OBJ_FLAG_CLICKABLE);  // taps fall through to close
 
-  g_qr_caption = lv_label_create(g_qr_overlay);
-  lv_obj_set_style_text_font(g_qr_caption, &lv_font_montserrat_16, 0);
-  lv_obj_set_style_text_color(g_qr_caption, lv_color_hex(0x000000), 0);
-  lv_obj_set_style_text_align(g_qr_caption, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_width(g_qr_caption, kScreenW - 16);
-  lv_label_set_long_mode(g_qr_caption, LV_LABEL_LONG_WRAP);
-  lv_obj_align(g_qr_caption, LV_ALIGN_BOTTOM_MID, 0, -10);
-  lv_label_set_text(g_qr_caption, "");
+  auto mk = [](const lv_font_t* f) {
+    lv_obj_t* l = lv_label_create(g_qr_overlay);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(l, kScreenW - 16);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(l, "");
+    return l;
+  };
+  g_qr_title = mk(&lv_font_montserrat_20);
+  lv_obj_align(g_qr_title, LV_ALIGN_TOP_MID, 0, 230);
+  g_qr_caption = mk(&lv_font_montserrat_16);
+  lv_obj_align(g_qr_caption, LV_ALIGN_TOP_MID, 0, 256);
+  g_qr_countdown = mk(&lv_font_montserrat_16);
+  lv_obj_set_style_text_color(g_qr_countdown, lv_color_hex(0x505050), 0);
+  lv_obj_align(g_qr_countdown, LV_ALIGN_BOTTOM_MID, 0, -6);
 
-  lv_obj_add_flag(g_qr_overlay, LV_OBJ_FLAG_HIDDEN);
+  show(g_qr_overlay, false);
+}
+
+lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc) {
+  pc.card = lv_obj_create(parent);
+  lv_obj_set_width(pc.card, lv_pct(100));
+  lv_obj_set_height(pc.card, LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_color(pc.card, kPanel, 0);
+  lv_obj_set_style_border_color(pc.card, kBorder, 0);
+  lv_obj_set_style_border_width(pc.card, 1, 0);
+  lv_obj_set_style_radius(pc.card, 6, 0);
+  lv_obj_set_style_pad_all(pc.card, 8, 0);
+  lv_obj_set_style_pad_row(pc.card, 2, 0);
+  lv_obj_set_flex_flow(pc.card, LV_FLEX_FLOW_COLUMN);
+  lv_obj_remove_flag(pc.card, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* row = lv_obj_create(pc.card);
+  lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+  lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(row, 0, 0);
+  lv_obj_set_style_pad_all(row, 0, 0);
+  lv_obj_set_style_pad_column(row, 8, 0);
+  lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+  pc.dot = lv_obj_create(row);
+  lv_obj_set_size(pc.dot, 12, 12);
+  lv_obj_set_style_radius(pc.dot, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_border_width(pc.dot, 0, 0);
+
+  pc.name = lv_label_create(row);
+  lv_obj_set_style_text_font(pc.name, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_text_color(pc.name, kText, 0);
+  lv_obj_set_flex_grow(pc.name, 1);
+
+  pc.state = lv_label_create(row);
+  lv_obj_set_style_text_font(pc.state, &lv_font_montserrat_16, 0);
+
+  pc.baud = make_label(pc.card, &lv_font_montserrat_16, kText, "");
+  pc.counters = make_label(pc.card, &lv_font_montserrat_16, kMuted, "");
+  return pc.card;
 }
 
 void build_ui() {
@@ -307,6 +532,8 @@ void build_ui() {
   g_host_lbl = lv_label_create(bar);
   lv_obj_set_style_text_font(g_host_lbl, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(g_host_lbl, kText, 0);
+  lv_obj_set_width(g_host_lbl, 150);
+  lv_label_set_long_mode(g_host_lbl, LV_LABEL_LONG_DOT);  // never push the battery off
   lv_label_set_text(g_host_lbl, "");
   lv_obj_align(g_host_lbl, LV_ALIGN_LEFT_MID, 0, 0);
   g_batt_lbl = lv_label_create(bar);
@@ -315,7 +542,7 @@ void build_ui() {
   lv_label_set_text(g_batt_lbl, "");
   lv_obj_align(g_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
 
-  // Tabs with a 56 px bottom bar
+  // Tabs with a 56 px bottom bar, icon above label
   g_tabs = lv_tabview_create(scr);
   lv_obj_set_size(g_tabs, kScreenW, kScreenH - 32);
   lv_obj_set_pos(g_tabs, 0, 32);
@@ -323,19 +550,24 @@ void build_ui() {
   lv_tabview_set_tab_bar_size(g_tabs, 56);
   lv_obj_set_style_bg_color(g_tabs, kBg, 0);
 
-  lv_obj_t* home = lv_tabview_add_tab(g_tabs, "Home");
-  lv_obj_t* ports = lv_tabview_add_tab(g_tabs, "Ports");
-  lv_obj_t* conn = lv_tabview_add_tab(g_tabs, "Conn");
-  lv_obj_t* setup = lv_tabview_add_tab(g_tabs, "Setup");
+  lv_obj_t* home = lv_tabview_add_tab(g_tabs, LV_SYMBOL_HOME "\nHome");
+  lv_obj_t* ports = lv_tabview_add_tab(g_tabs, LV_SYMBOL_LIST "\nPorts");
+  lv_obj_t* conn = lv_tabview_add_tab(g_tabs, LV_SYMBOL_BLUETOOTH "\nConn");
+  lv_obj_t* setup = lv_tabview_add_tab(g_tabs, LV_SYMBOL_SETTINGS "\nSetup");
 
   lv_obj_t* tab_bar = lv_tabview_get_tab_bar(g_tabs);
   lv_obj_set_style_bg_color(tab_bar, kPanel, 0);
   lv_obj_set_style_bg_opa(tab_bar, LV_OPA_COVER, 0);
+  lv_obj_set_style_pad_all(tab_bar, 0, 0);
+  lv_obj_set_style_pad_column(tab_bar, 0, 0);
   for (uint32_t i = 0; i < lv_obj_get_child_count(tab_bar); i++) {
     lv_obj_t* b = lv_obj_get_child(tab_bar, i);
     lv_obj_set_style_text_font(b, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(b, kText, 0);
+    lv_obj_set_style_text_color(b, kTabText, 0);
+    lv_obj_set_style_text_align(b, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(b, kPressed, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(b, kAccent, LV_STATE_CHECKED);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
     lv_obj_set_style_text_color(b, kBg, LV_STATE_CHECKED);
@@ -344,35 +576,55 @@ void build_ui() {
 
   // Home
   style_page(home);
+  g_confirm_banner = make_label(home, &lv_font_montserrat_20, kWarn, "");
+  lv_obj_set_style_border_color(g_confirm_banner, kWarn, 0);
+  lv_obj_set_style_border_width(g_confirm_banner, 2, 0);
+  lv_obj_set_style_radius(g_confirm_banner, 6, 0);
+  lv_obj_set_style_pad_all(g_confirm_banner, 6, 0);
+  show(g_confirm_banner, false);
   g_home_state = make_label(home, &lv_font_montserrat_28, kWarn, "Starting");
-  g_confirm_banner = make_label(home, &lv_font_montserrat_16, kWarn,
-                                "A config change is waiting for confirmation. It rolls back on its own if not confirmed.");
-  lv_obj_add_flag(g_confirm_banner, LV_OBJ_FLAG_HIDDEN);
+  g_home_setup_link = make_link(home, "Tap Setup for steps", on_go_setup);
+  show(g_home_setup_link, false);
   g_home_rows = make_label(home, &lv_font_montserrat_20, kText, "");
-  make_button(home, "Find me (LED + beep)", on_identify);
+  g_find_btn = make_button(home, "Find this device", on_find, &g_find_btn_lbl);
+  g_find_status = make_label(home, &lv_font_montserrat_16, kText, "");
+  show(g_find_status, false);
 
   // Ports
   style_page(ports);
-  g_ports_list = make_label(ports, &lv_font_montserrat_20, kText, "No ports");
+  g_ports_page = ports;
+  g_ports_empty = make_label(ports, &lv_font_montserrat_20, kText,
+                             "No serial ports found.\nCheck the cable and the console adapter.");
+  show(g_ports_empty, false);
 
   // Conn
   style_page(conn);
-  g_conn_rows = make_label(conn, &lv_font_montserrat_20, kText, "");
-  g_conn_qr_btn = make_button(conn, "Show pairing QR", on_show_qr);
+  make_label(conn, &lv_font_montserrat_20, kText, "Connections");
+  make_heading(conn, "BLUETOOTH");
+  g_conn_ble = make_label(conn, &lv_font_montserrat_20, kText, "");
+  make_heading(conn, "USB");
+  g_conn_usb = make_label(conn, &lv_font_montserrat_20, kText, "");
+  make_heading(conn, "SSH");
+  g_conn_ssh = make_label(conn, &lv_font_montserrat_20, kText, "");
+  g_conn_qr_note = make_label(conn, &lv_font_montserrat_16, kWarn, "Set up first. See the Setup tab.");
+  g_conn_qr_btn = make_button(conn, "Show pairing QR", on_pairing_qr);
 
   // Setup
   style_page(setup);
   g_setup_text = make_label(setup, &lv_font_montserrat_20, kText, "");
-  g_setup_qr_btn = make_button(setup, "Show pairing QR", on_show_qr);
+  g_setup_serial = make_label(setup, &lv_font_montserrat_16, kMuted, "");
+  g_setup_link_btn = make_button(setup, "Show setup link", on_setup_link);
+  g_setup_qr_note = make_label(setup, &lv_font_montserrat_16, kWarn, "Finish the steps above first.");
+  g_setup_qr_btn = make_button(setup, "Show pairing QR", on_pairing_qr);
 
   build_qr_overlay();
 }
 
 std::string short_fp(const std::string& fp) {
-  // "SHA256:abcd...wxyz" so it fits one line at 20 px
+  // First and last 8 characters of the SHA256 fingerprint.
   const std::string pfx = "SHA256:";
   std::string body = fp.compare(0, pfx.size(), pfx) == 0 ? fp.substr(pfx.size()) : fp;
-  if (body.size() > 12) body = body.substr(0, 6) + "..." + body.substr(body.size() - 6);
+  if (body.size() > 18) body = body.substr(0, 8) + "..." + body.substr(body.size() - 8);
   return body;
 }
 
@@ -386,17 +638,46 @@ std::string usb_role_text(const std::string& role) {
 std::string fmt_bytes(uint64_t b) {
   char buf[24];
   if (b >= 1024ULL * 1024ULL) {
-    snprintf(buf, sizeof(buf), "%.1fM", b / (1024.0 * 1024.0));
+    snprintf(buf, sizeof(buf), "%.1f MB", b / (1024.0 * 1024.0));
   } else if (b >= 1024ULL) {
-    snprintf(buf, sizeof(buf), "%.1fK", b / 1024.0);
+    snprintf(buf, sizeof(buf), "%.1f KB", b / 1024.0);
   } else {
-    snprintf(buf, sizeof(buf), "%lu", (unsigned long)b);
+    snprintf(buf, sizeof(buf), "%lu B", (unsigned long)b);
   }
   return buf;
 }
 
-}  // namespace
+void update_ports(const std::vector<wlc::ui::PortRow>& ports) {
+  show(g_ports_empty, ports.empty());
+  if (g_port_cards.size() != ports.size()) {
+    for (auto& pc : g_port_cards) lv_obj_delete(pc.card);
+    g_port_cards.clear();
+    for (size_t i = 0; i < ports.size(); i++) {
+      PortCard pc{};
+      make_port_card(g_ports_page, pc);
+      g_port_cards.push_back(pc);
+    }
+  }
+  char buf[64];
+  for (size_t i = 0; i < ports.size(); i++) {
+    const auto& p = ports[i];
+    auto& pc = g_port_cards[i];
+    std::string name = p.path.rfind("/dev/", 0) == 0 ? p.path.substr(5) : p.path;
+    set_text(pc.name, name);
+    set_text(pc.state, p.online ? "ONLINE" : "OFFLINE");
+    lv_obj_set_style_text_color(pc.state, p.online ? kGood : kMuted, 0);
+    lv_obj_set_style_bg_color(pc.dot, p.online ? kGood : kOff, 0);
+    snprintf(buf, sizeof(buf), "%lu baud", (unsigned long)p.baud);
+    set_text(pc.baud, buf);
+    if (p.online) {
+      set_text(pc.counters, "Rx " + fmt_bytes(p.rx_bytes) + "   Tx " + fmt_bytes(p.tx_bytes));
+    } else {
+      set_text(pc.counters, "Rx --   Tx --");
+    }
+  }
+}
 
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Find tone: ESP32-S3 I2S -> ES8311 codec (I2C 0x18 on the touch bus) ->
@@ -413,6 +694,7 @@ constexpr uint32_t kSampleRate = 16000;
 i2s_chan_handle_t g_i2s_tx = nullptr;
 bool g_audio_ok = false;
 volatile bool g_tone_busy = false;
+volatile bool g_tone_abort = false;
 
 bool codec_write(uint8_t reg, uint8_t val) {
   // Use LovyanGFX's I2C on port 0 (already set up for touch) instead of
@@ -467,7 +749,7 @@ void play_tone(uint32_t freq_hz, uint32_t ms, int16_t amp) {
   uint32_t done = 0;
   float phase = 0.0f;
   const float step = 2.0f * 3.14159265f * freq_hz / kSampleRate;
-  while (done < total) {
+  while (done < total && !g_tone_abort) {
     const uint32_t n = std::min<uint32_t>(256, total - done);
     for (uint32_t i = 0; i < n; i++) {
       // short fade in and out to avoid clicks
@@ -492,7 +774,7 @@ void tone_task(void*) {
   digitalWrite(kAmpEnGpio, LOW);  // amp on
   delay(20);
   // Three rising chirps, twice: about 2.5 s of sound in total.
-  for (int round = 0; round < 2; round++) {
+  for (int round = 0; round < 2 && !g_tone_abort; round++) {
     play_tone(1500, 150, 9000);
     play_tone(2000, 150, 9000);
     play_tone(2600, 220, 9000);
@@ -552,7 +834,7 @@ void begin(const Actions& actions) {
   ui_log(true, "ui: touch driver %s\n", g_lcd.touch() ? "attached" : "missing");
   audio_init();
   g_lcd.setRotation(0);  // portrait
-  g_lcd.setBrightness(255);
+  g_lcd.setBrightness(kBrightOn);
 
   lv_init();
   lv_tick_set_cb(tick_cb);
@@ -579,20 +861,54 @@ void begin(const Actions& actions) {
   lv_indev_set_read_cb(indev, touch_cb);
 
   build_ui();
+  g_last_activity_ms = millis();
 }
 
 void poll() {
   if (!g_disp) return;
+  const uint32_t now = millis();
+
+  // Stay awake while something needs the user's eyes.
+  const bool busy = g_qr_open || g_last.pending_confirm || (g_find_until_ms && now < g_find_until_ms);
+  if (busy) g_last_activity_ms = now;
+  const uint32_t idle = now - g_last_activity_ms;
+  if (idle >= kOffAfterMs) {
+    set_screen(ScreenState::Off);
+  } else if (idle >= kDimAfterMs) {
+    set_screen(ScreenState::Dim);
+  } else if (g_screen != ScreenState::On && !g_swallow_touch) {
+    set_screen(ScreenState::On);
+  }
+
+  static uint32_t last_sec = 0;
+  if (now - last_sec >= 250) {
+    last_sec = now;
+    refresh_find_ui();
+    if (g_qr_open) {
+      const uint32_t open_ms = now - g_qr_opened_ms;
+      if (open_ms >= kQrAutoCloseMs) {
+        close_qr();
+      } else {
+        char buf[48];
+        snprintf(buf, sizeof(buf), "Tap to close. Closing in %lu s",
+                 (unsigned long)((kQrAutoCloseMs - open_ms + 999) / 1000));
+        set_text(g_qr_countdown, buf);
+      }
+    }
+  }
   lv_timer_handler();
 }
 
 void find_tone() {
   if (!g_audio_ok || g_tone_busy) return;
   g_tone_busy = true;
+  g_tone_abort = false;
   if (xTaskCreate(tone_task, "wlc_tone", 4096, nullptr, 3, nullptr) != pdPASS) {
     g_tone_busy = false;
   }
 }
+
+void find_tone_stop() { g_tone_abort = true; }
 
 void update(const Snapshot& s) {
   static uint32_t last_summary = 0;
@@ -614,67 +930,56 @@ void update(const Snapshot& s) {
   set_text(g_batt_lbl, buf);
 
   // Home
-  size_t online = 0;
-  for (const auto& p : s.ports) online += p.online ? 1 : 0;
+  if (s.pending_confirm) {
+    snprintf(buf, sizeof(buf), "Config change pending. Confirm in WLAN Commander within %lu:%02lu or it rolls back.",
+             (unsigned long)(s.confirm_remaining_sec / 60), (unsigned long)(s.confirm_remaining_sec % 60));
+    set_text(g_confirm_banner, buf);
+  }
+  show(g_confirm_banner, s.pending_confirm);
   if (s.provisioned) {
-    set_text(g_home_state, "Ready");
+    set_text(g_home_state, LV_SYMBOL_OK " Ready");
     lv_obj_set_style_text_color(g_home_state, kGood, 0);
   } else {
-    set_text(g_home_state, "Not set up");
+    set_text(g_home_state, LV_SYMBOL_WARNING " Not set up");
     lv_obj_set_style_text_color(g_home_state, kWarn, 0);
   }
-  if (s.pending_confirm) {
-    lv_obj_remove_flag(g_confirm_banner, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_add_flag(g_confirm_banner, LV_OBJ_FLAG_HIDDEN);
-  }
+  show(g_home_setup_link, !s.provisioned);
+  size_t online = 0;
+  for (const auto& p : s.ports) online += p.online ? 1 : 0;
   snprintf(buf, sizeof(buf), "Ports online: %u of %u\nUSB: %s\nSecurity: %s",
            (unsigned)online, (unsigned)s.ports.size(), usb_role_text(s.usb_role).c_str(),
            s.security_tier == "gobag_rescue" ? "rescue" : "keys only");
   set_text(g_home_rows, buf);
 
   // Ports
-  std::string rows;
-  for (const auto& p : s.ports) {
-    std::string name = p.path.rfind("/dev/", 0) == 0 ? p.path.substr(5) : p.path;
-    snprintf(buf, sizeof(buf), "%s  %s\n%lu baud\nrx %s  tx %s\n\n", name.c_str(),
-             p.online ? "ONLINE" : "offline", (unsigned long)p.baud,
-             fmt_bytes(p.rx_bytes).c_str(), fmt_bytes(p.tx_bytes).c_str());
-    rows += buf;
-  }
-  set_text(g_ports_list, rows.empty() ? "No ports" : rows);
+  update_ports(s.ports);
 
   // Conn (public information only)
-  std::string conn = "Bluetooth\n  " + (s.hostname.empty() ? std::string("off") : s.hostname) + "\n";
-  conn += "USB\n  " + usb_role_text(s.usb_role) + "\n";
-  if (!s.usb_ip.empty()) conn += "  " + s.usb_ip + "\n";
+  set_text(g_conn_ble, s.hostname.empty() ? "off" : s.hostname);
+  set_text(g_conn_usb, usb_role_text(s.usb_role) + (s.usb_ip.empty() ? "" : "\n" + s.usb_ip));
   if (s.provisioned) {
-    conn += "SSH\n  port 22\n  key " + short_fp(s.ssh_fingerprint);
+    set_text(g_conn_ssh, "Port 22\nKey fingerprint\n" + short_fp(s.ssh_fingerprint));
   } else {
-    conn += "SSH\n  off until set up";
+    set_text(g_conn_ssh, "Off until set up");
   }
-  set_text(g_conn_rows, conn);
-  if (s.provisioned) {
-    lv_obj_remove_state(g_conn_qr_btn, LV_STATE_DISABLED);
-    lv_obj_remove_state(g_setup_qr_btn, LV_STATE_DISABLED);
-  } else {
-    lv_obj_add_state(g_conn_qr_btn, LV_STATE_DISABLED);
-    lv_obj_add_state(g_setup_qr_btn, LV_STATE_DISABLED);
-  }
+  show(g_conn_qr_note, !s.provisioned);
+  set_button_inactive(g_conn_qr_btn, !s.provisioned);
 
   // Setup
   if (s.provisioned) {
-    set_text(g_setup_text,
-             "This console is set up.\n\nTo add it to the WLAN Commander app, tap Show pairing QR and scan it.");
+    set_text(g_setup_text, LV_SYMBOL_OK " Set up.\n\nTo add it to the app, tap Show pairing QR and scan it.");
   } else {
     set_text(g_setup_text,
              "Not set up yet.\n\n"
-             "1 Plug USB-C into a computer\n"
-             "2 In Chrome or Edge open wlancommander.com/sensors/esp32-s3/flash\n"
-             "3 Use only the Provision step and add your SSH key\n"
-             "4 Come back here and tap Show pairing QR\n\n"
-             "Serial " + s.serial);
+             "1. Plug USB-C into a computer.\n"
+             "2. Open the setup page in Chrome or Edge. Tap Show setup link to scan it.\n"
+             "3. Run only Provision. Add your SSH key.\n"
+             "4. Come back. Tap Show pairing QR.");
   }
+  set_text(g_setup_serial, "Serial " + s.serial);
+  show(g_setup_link_btn, !s.provisioned);
+  show(g_setup_qr_note, !s.provisioned);
+  set_button_inactive(g_setup_qr_btn, !s.provisioned);
 }
 
 }  // namespace ui
