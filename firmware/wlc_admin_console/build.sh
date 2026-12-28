@@ -40,6 +40,24 @@ build_es3c28p() {
     "$SCRIPT_DIR"
 }
 
+build_es3c35p() {
+  local out_dir="${ES3C35P_OUT_DIR:-/tmp/wlc-es3c35p-console-build}"
+  local cache_dir="/tmp/wlc-es3c35p-console-cache"
+  mkdir -p "$out_dir" "$cache_dir"
+  # LVGL is configured by flags (no lv_conf.h); the C files need them too.
+  local lv_flags="-DLV_CONF_SKIP=1 -DLV_COLOR_DEPTH=16 -DLV_USE_STDLIB_MALLOC=LV_STDLIB_CLIB -DLV_FONT_MONTSERRAT_16=1 -DLV_FONT_MONTSERRAT_20=1 -DLV_FONT_MONTSERRAT_28=1 -DLV_USE_QRCODE=1"
+  echo "==> Building ES3C35P 3.5in touch board (WLC_FW_GIT=$FW_GIT) -> $out_dir"
+  "$ARDUINO_CLI" compile \
+    --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
+    --build-property "build.partitions=large_spiffs_16MB" \
+    --build-property "compiler.cpp.extra_flags=-DWLC_FW_GIT=\"${FW_GIT}\" -DWLC_BOARD_ES3C35P=1 ${lv_flags}" \
+    --build-property "compiler.c.extra_flags=${lv_flags}" \
+    --build-property "compiler.S.extra_flags=${lv_flags}" \
+    --build-path "$cache_dir" \
+    --output-dir "$out_dir" \
+    "$SCRIPT_DIR"
+}
+
 build_c5() {
   local out_dir="${C5_OUT_DIR:-/tmp/wlc-c5-console-build}"
   local cache_dir="/tmp/wlc-c5-console-cache"
@@ -57,9 +75,10 @@ case "$TARGET" in
   s3) build_s3 ;;
   c5) build_c5 ;;
   es3c28p) build_es3c28p ;;
+  es3c35p) build_es3c35p ;;
   all) build_s3 && build_c5 ;;
   *)
-    echo "Usage: $0 [s3|c5|es3c28p|all]" >&2
+    echo "Usage: $0 [s3|c5|es3c28p|es3c35p|all]" >&2
     exit 1
     ;;
 esac

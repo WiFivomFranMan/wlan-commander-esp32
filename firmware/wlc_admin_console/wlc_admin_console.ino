@@ -157,7 +157,7 @@ void init_hardware_uarts() {
   }
 
 #if WLC_TARGET_S3
-  if (!c.uart1_hw_flow) {
+  if (!c.uart1_hw_flow && WLC_UART2_DEFAULT_TX >= 0) {
     g_uart2 = new EspUartBackend(2, WLC_UART2_DEFAULT_TX, WLC_UART2_DEFAULT_RX, -1, -1);
     if (g_uart2->begin(115200, 8, 'N', 1, false)) {
       SerialPortInfo pi2;

@@ -3,8 +3,8 @@
  * Copyright (c) 2026 Kevin Franzen / WLAN Geeks LLC
  * SPDX-License-Identifier: MIT
  *
- * Touchscreen UI layer for the ES3C28P 2.8" board (build with
- * -DWLC_BOARD_ES3C28P=1). On every other target these calls compile to
+ * Touchscreen UI layer for the ES3C28P 2.8" and ES3C35P 3.5" boards (build
+ * with -DWLC_BOARD_ES3C28P=1 or -DWLC_BOARD_ES3C35P=1). On every other target these calls compile to
  * nothing, so the main firmware does not need #if guards around them.
  *
  * Safety rules (docs/es3c28p-ui-decisions.md): the screen shows status and
@@ -21,7 +21,7 @@
 
 #include "wlc_platform.h"
 
-#if defined(WLC_BOARD_ES3C28P) && WLC_TARGET_S3
+#if (defined(WLC_BOARD_ES3C28P) || defined(WLC_BOARD_ES3C35P)) && WLC_TARGET_S3
   #define WLC_HAS_UI 1
 #else
   #define WLC_HAS_UI 0

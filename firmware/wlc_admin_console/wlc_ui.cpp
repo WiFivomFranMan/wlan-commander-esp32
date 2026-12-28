@@ -23,8 +23,7 @@
 #include <string>
 #include <vector>
 
-// Pins from docs/es3c28p-hardware.md (LCDWiki ES3C28P page). Not yet checked
-// against the schematic or a real board.
+// Board pins: docs/es3c28p-hardware.md and docs/es3c35p-hardware.md.
 namespace {
 
 
@@ -44,9 +43,218 @@ void ui_log(bool keep, const char* fmt, ...) {
   if (keep) g_boot_summary += buf;
 }
 
+#if defined(WLC_BOARD_ES3C35P)
+// ---------------------------------------------------------------------------
+// LCDWiki / Hosyond ES3C35P 3.5" board. Pins and the ST77922 init sequence
+// come from Xiaozhi's open board file (main/boards/lcdwiki-es3c35p, MIT).
+// Display: ST77922 over QSPI. Touch is built into the ST77922 (I2C 0x55,
+// 16-bit registers). Audio: ES8311 + FM8002E like the 2.8" board.
+// ---------------------------------------------------------------------------
+constexpr int kScreenW = 320;
+constexpr int kScreenH = 480;
+constexpr int kBatteryAdcGpio = 8;
+constexpr int kI2cSda = 38, kI2cScl = 39, kTouchRst = 48, kTouchInt = 47;
+constexpr gpio_num_t kI2sMclk = GPIO_NUM_17, kI2sBclk = GPIO_NUM_18, kI2sWs = GPIO_NUM_21, kI2sDout = GPIO_NUM_15;
+constexpr bool kNeedsX4Align = true;  // ST77922 needs 4-pixel aligned x windows
+constexpr int kTouchAddr = 0x55;
+
+// Same Sitronix QSPI protocol as the ST77916 (0x02 command frames, 0x32 color
+// frames), with the ST77922 vendor init list.
+struct Panel_ST77922 : public lgfx::Panel_ST77916 {
+  Panel_ST77922() {
+    _cfg.panel_width = _cfg.memory_width = 320;
+    _cfg.panel_height = _cfg.memory_height = 480;
+  }
+  bool init(bool use_reset) override {
+    if (!lgfx::Panel_Device::init(use_reset)) return false;
+    static constexpr uint8_t D = CMD_INIT_DELAY;
+    static const uint8_t list[] = {
+        0x01, 0 + D, 120,  // software reset (no reset pin on this board)
+        0xF1, 1, 0x00,
+        0x60, 3, 0x00, 0x00, 0x00,
+        0x65, 1, 0x80,
+        0x79, 1, 0x06,
+        0x7B, 3, 0x00, 0x08, 0x08,
+        0x80, 11, 0x55, 0x62, 0x2F, 0x17, 0xF0, 0x52, 0x70, 0xD2, 0x52, 0x62, 0xEA,
+        0x81, 4, 0x26, 0x52, 0x72, 0x27,
+        0x84, 2, 0x92, 0x25,
+        0x87, 6, 0x10, 0x10, 0x58, 0x00, 0x02, 0x3A,
+        0x88, 15, 0x00, 0x00, 0x2C, 0x10, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x06,
+        0x89, 3, 0x00, 0x00, 0x00,
+        0x8A, 11, 0x13, 0x00, 0x2C, 0x00, 0x00, 0x2C, 0x10, 0x10, 0x00, 0x3E, 0x19,
+        0x8B, 9, 0x15, 0xB1, 0xB1, 0x44, 0x96, 0x2C, 0x10, 0x97, 0x8E,
+        0x8C, 13, 0x1D, 0xB1, 0xB1, 0x44, 0x96, 0x2C, 0x10, 0x50, 0x0F, 0x01, 0xC5, 0x12, 0x09,
+        0x8D, 1, 0x0C,
+        0x8E, 6, 0x33, 0x01, 0x0C, 0x13, 0x01, 0x01,
+        0xB3, 2, 0x00, 0x30,
+        0xF1, 1, 0x00,
+        0x71, 1, 0xD0,
+        0x66, 2, 0x02, 0x3F,
+        0xBE, 3, 0x26, 0x00, 0x9D,
+        0x70, 12, 0x01, 0xA0, 0x11, 0x40, 0xE0, 0x00, 0x11, 0x69, 0x11, 0x00, 0x00, 0x1A,
+        0x90, 9, 0x04, 0x04, 0x55, 0x74, 0x00, 0x40, 0x43, 0x27, 0x27,
+        0x91, 9, 0x04, 0x04, 0x55, 0x75, 0x00, 0x40, 0x42, 0x27, 0x27,
+        0x92, 10, 0x04, 0x44, 0x55, 0xC0, 0x06, 0x00, 0x07, 0x05, 0x90, 0x27,
+        0x93, 10, 0x04, 0x43, 0x11, 0x00, 0x00, 0x00, 0x00, 0x05, 0x90, 0x27,
+        0x94, 6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x95, 5, 0x96, 0x16, 0x00, 0x00, 0xFF,
+        0x96, 12, 0x44, 0x53, 0x03, 0x12, 0x23, 0x24, 0x06, 0x05, 0x94, 0x27, 0x00, 0x44,
+        0x97, 12, 0x44, 0x53, 0x47, 0x56, 0x20, 0x20, 0x02, 0x01, 0x94, 0x27, 0x00, 0x44,
+        0xBA, 5, 0x55, 0x94, 0x2D, 0x94, 0x27,
+        0x9A, 7, 0x40, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+        0x9B, 7, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
+        0x9C, 13, 0x5C, 0x12, 0x00, 0x00, 0x10, 0x12, 0x00, 0x00, 0x10, 0x02, 0x00, 0x00, 0x00,
+        0x9D, 8, 0x8A, 0x51, 0x00, 0x00, 0x00, 0x80, 0x1E, 0x01,
+        0x9E, 7, 0x51, 0x00, 0x00, 0x00, 0x80, 0x1E, 0x01,
+        0xB4, 12, 0x1D, 0x1C, 0x1E, 0x0B, 0x14, 0x02, 0x13, 0x09, 0x1E, 0x00, 0x1E, 0x10,
+        0xB5, 12, 0x1D, 0x1C, 0x1E, 0x0A, 0x15, 0x03, 0x11, 0x08, 0x1E, 0x01, 0x1E, 0x12,
+        0xB6, 7, 0x77, 0x77, 0x00, 0x0A, 0xFF, 0x0A, 0xFF,
+        0x86, 14, 0xCD, 0x04, 0xB1, 0x02, 0x58, 0x12, 0x58, 0x0C, 0x13, 0x01, 0xA5, 0x00, 0xA5, 0xA5,
+        0xB7, 16, 0x07, 0x0A, 0x0E, 0x06, 0x05, 0x03, 0x2B, 0x03, 0x03, 0x42, 0x07, 0x10, 0x10, 0x2E, 0x3F, 0x0D,
+        0xB8, 16, 0x07, 0x0A, 0x0D, 0x05, 0x05, 0x02, 0x2B, 0x02, 0x03, 0x42, 0x06, 0x10, 0x0F, 0x2E, 0x3F, 0x0D,
+        0xB9, 2, 0x23, 0x23,
+        0xBF, 6, 0x10, 0x14, 0x14, 0x0B, 0x0B, 0x0B,
+        0xF2, 1, 0x00,
+        0x73, 5, 0x04, 0xDA, 0x12, 0x54, 0x47,
+        0x77, 5, 0x6B, 0x5B, 0xFD, 0xC3, 0xC5,
+        0x7A, 2, 0x15, 0x27,
+        0x7B, 2, 0x04, 0x57,
+        0x7E, 2, 0x01, 0x0E,
+        0xBF, 1, 0x36,
+        0xE3, 2, 0x40, 0x40,
+        0xF0, 1, 0x00,
+        0xD0, 1, 0x00,
+        0x2A, 4, 0x00, 0x00, 0x01, 0x3F,
+        0x2B, 4, 0x00, 0x00, 0x01, 0xDF,
+        0x11, 0 + D, 120,
+        0x29, 0,
+        0x3A, 1, 0x01,  // pixel format as used by the vendor init (Xiaozhi)
+        0x35, 1 + D, 0x01, 20,
+        0xFF, 0xFF,
+    };
+    command_list(list);
+    update_madctl();
+    _write_depth = _read_depth = lgfx::rgb565_2Byte;
+    _write_bits = _read_bits = 16;
+    _invert = _cfg.invert;
+    return true;
+  }
+  // Keep the vendor pixel-format value instead of the ST77916 default.
+  lgfx::color_depth_t setColorDepth(lgfx::color_depth_t depth) override {
+    _write_depth = _read_depth = lgfx::rgb565_2Byte;
+    _write_bits = _read_bits = 16;
+    (void)depth;
+    return _write_depth;
+  }
+};
+
+class Display : public lgfx::LGFX_Device {
+  Panel_ST77922 panel_;
+  lgfx::Bus_SPI bus_;
+  lgfx::Light_PWM light_;
+
+ public:
+  Display() {
+    {
+      auto cfg = bus_.config();
+      cfg.spi_host = SPI2_HOST;
+      cfg.spi_mode = 0;
+      cfg.freq_write = 40000000;
+      cfg.freq_read = 16000000;
+      cfg.spi_3wire = true;
+      cfg.use_lock = true;
+      cfg.dma_channel = SPI_DMA_CH_AUTO;
+      cfg.pin_sclk = 12;
+      cfg.pin_io0 = 11;
+      cfg.pin_io1 = 13;
+      cfg.pin_io2 = 14;
+      cfg.pin_io3 = 9;
+      bus_.config(cfg);
+      panel_.setBus(&bus_);
+    }
+    {
+      auto cfg = panel_.config();
+      cfg.pin_cs = 10;
+      cfg.pin_rst = -1;  // shared with chip EN
+      cfg.pin_busy = -1;
+      cfg.panel_width = cfg.memory_width = kScreenW;
+      cfg.panel_height = cfg.memory_height = kScreenH;
+      cfg.offset_x = 0;
+      cfg.offset_y = 0;
+      cfg.dummy_read_pixel = 8;
+      cfg.dummy_read_bits = 1;
+      cfg.readable = false;
+      cfg.invert = false;     // Xiaozhi: DISPLAY_INVERT_COLOR false
+      cfg.rgb_order = false;  // Xiaozhi: BGR panel. Flip if red and blue swap.
+      cfg.dlen_16bit = false;
+      cfg.bus_shared = false;
+      panel_.config(cfg);
+    }
+    {
+      auto cfg = light_.config();
+      cfg.pin_bl = 41;
+      cfg.invert = false;
+      cfg.freq = 44100;
+      cfg.pwm_channel = 7;
+      light_.config(cfg);
+      panel_.setLight(&light_);
+    }
+    setPanel(&panel_);
+  }
+};
+
+Display g_lcd;
+bool g_touch_ok = false;
+uint8_t g_touch_points = 1;
+
+bool touch_read_reg(uint16_t reg, uint8_t* data, size_t len) {
+  const uint8_t w[2] = {(uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF)};
+  return lgfx::i2c::transactionWriteRead(0, kTouchAddr, w, 2, data, len, 400000).has_value();
+}
+
+void board_touch_init() {
+  lgfx::i2c::init(0, kI2cSda, kI2cScl);
+  pinMode(kTouchRst, OUTPUT);
+  digitalWrite(kTouchRst, LOW);
+  delay(10);
+  digitalWrite(kTouchRst, HIGH);
+  delay(100);
+  uint8_t pts = 0;
+  if (touch_read_reg(0x0009, &pts, 1)) {
+    g_touch_ok = true;
+    if (pts >= 1 && pts <= 5) g_touch_points = pts;
+  }
+}
+
+bool touch_present() { return g_touch_ok; }
+
+bool touch_raw(int32_t& x, int32_t& y) {
+  if (!g_touch_ok) return false;
+  uint8_t info = 0;
+  if (!touch_read_reg(0x0010, &info, 1) || !(info & 0x08)) return false;
+  uint8_t buf[7 * 5];
+  // The controller wants all points read at once to clear its buffer.
+  if (!touch_read_reg(0x0014, buf, 7 * g_touch_points)) return false;
+  for (int i = 0; i < g_touch_points; i++) {
+    if (buf[i * 7] & 0x80) {
+      x = ((buf[i * 7] & 0x3F) << 8) | buf[i * 7 + 1];
+      y = ((buf[i * 7 + 2] & 0x3F) << 8) | buf[i * 7 + 3];
+      return true;
+    }
+  }
+  return false;
+}
+
+#else
+// ---------------------------------------------------------------------------
+// LCDWiki / Hosyond ES3C28P 2.8" board (docs/es3c28p-hardware.md).
+// ---------------------------------------------------------------------------
 constexpr int kScreenW = 240;
 constexpr int kScreenH = 320;
 constexpr int kBatteryAdcGpio = 9;  // battery voltage input
+constexpr int kI2cSda = 16, kI2cScl = 15, kTouchRst = 18, kTouchInt = 17;
+constexpr gpio_num_t kI2sMclk = GPIO_NUM_4, kI2sBclk = GPIO_NUM_5, kI2sWs = GPIO_NUM_7, kI2sDout = GPIO_NUM_8;
+constexpr bool kNeedsX4Align = false;
 
 class Display : public lgfx::LGFX_Device {
   lgfx::Panel_ILI9341 panel_;
@@ -120,6 +328,22 @@ class Display : public lgfx::LGFX_Device {
 };
 
 Display g_lcd;
+
+void board_touch_init() {}
+bool touch_present() { return g_lcd.touch() != nullptr; }
+bool touch_raw(int32_t& x, int32_t& y) { return g_lcd.getTouchRaw(&x, &y); }
+
+#endif  // board
+
+// Full-screen canvas for the calibration screens, pushed in one aligned block
+// (needed on the ST77922, harmless on the ILI9341).
+LGFX_Sprite g_cv(&g_lcd);
+
+void x4_rounder_cb(lv_event_t* e) {
+  lv_area_t* a = static_cast<lv_area_t*>(lv_event_get_param(e));
+  a->x1 = (a->x1 >> 2) << 2;
+  a->x2 = ((a->x2 >> 2) << 2) + 3;
+}
 lv_display_t* g_disp = nullptr;
 lv_obj_t* g_tabs = nullptr;
 
@@ -275,37 +499,38 @@ void cal_map(int32_t rx, int32_t ry, int32_t& x, int32_t& y) {
 }
 
 void cal_draw_target(int x, int y, int step, int total, const char* msg) {
-  g_lcd.fillScreen(TFT_BLACK);
-  g_lcd.setTextColor(TFT_WHITE, TFT_BLACK);
-  g_lcd.setTextDatum(textdatum_t::middle_center);
-  g_lcd.setTextSize(2);
-  g_lcd.drawString("Touch setup", kScreenW / 2, kScreenH / 2 - 30);
-  g_lcd.setTextSize(1);
-  g_lcd.drawString(msg, kScreenW / 2, kScreenH / 2);
+  g_cv.fillScreen(TFT_BLACK);
+  g_cv.setTextColor(TFT_WHITE, TFT_BLACK);
+  g_cv.setTextDatum(textdatum_t::middle_center);
+  g_cv.setTextSize(2);
+  g_cv.drawString("Touch setup", kScreenW / 2, kScreenH / 2 - 30);
+  g_cv.setTextSize(1);
+  g_cv.drawString(msg, kScreenW / 2, kScreenH / 2);
   char buf[24];
   snprintf(buf, sizeof(buf), "Point %d of %d", step, total);
-  g_lcd.drawString(buf, kScreenW / 2, kScreenH / 2 + 20);
-  g_lcd.drawFastHLine(x - 14, y, 29, TFT_YELLOW);
-  g_lcd.drawFastVLine(x, y - 14, 29, TFT_YELLOW);
-  g_lcd.drawCircle(x, y, 8, TFT_YELLOW);
+  g_cv.drawString(buf, kScreenW / 2, kScreenH / 2 + 20);
+  g_cv.drawFastHLine(x - 14, y, 29, TFT_YELLOW);
+  g_cv.drawFastVLine(x, y - 14, 29, TFT_YELLOW);
+  g_cv.drawCircle(x, y, 8, TFT_YELLOW);
+  g_cv.pushSprite(0, 0);
 }
 
 // Waits for one deliberate tap and returns its averaged raw position.
 bool cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
   const uint32_t t0 = millis();
   int32_t x = 0, y = 0;
-  while (g_lcd.getTouchRaw(&x, &y)) {  // wait for any previous finger to lift
+  while (touch_raw(x, y)) {  // wait for any previous finger to lift
     if (millis() - t0 > timeout_ms) return false;
     delay(10);
   }
-  while (!g_lcd.getTouchRaw(&x, &y)) {
+  while (!touch_raw(x, y)) {
     if (millis() - t0 > timeout_ms) return false;
     delay(10);
   }
   int64_t sx = 0, sy = 0;
   int n = 0;
   const uint32_t t1 = millis();
-  while (g_lcd.getTouchRaw(&x, &y)) {
+  while (touch_raw(x, y)) {
     if (millis() - t1 < 400) {  // average the first 400 ms of the press
       sx += x;
       sy += y;
@@ -347,6 +572,12 @@ bool run_touch_calibration() {
   const int32_t ty[4] = {30, 30, kScreenH - 30, kScreenH - 30};
   const uint8_t prev_bright = g_lcd.getBrightness();
   g_lcd.setBrightness(255);
+  g_cv.setColorDepth(16);
+  g_cv.setPsram(true);
+  if (!g_cv.createSprite(kScreenW, kScreenH)) {
+    ui_log(true, "ui: calibration canvas alloc failed\n");
+    return false;
+  }
   bool saved = false;
   for (int attempt = 0; attempt < 2 && !saved; attempt++) {
     int32_t rx[4], ry[4];
@@ -369,18 +600,21 @@ bool run_touch_calibration() {
     cal_save(c);
     saved = true;
   }
-  g_lcd.fillScreen(TFT_BLACK);
-  g_lcd.setTextDatum(textdatum_t::middle_center);
-  g_lcd.setTextSize(2);
-  g_lcd.drawString(saved ? "Touch saved" : "Touch not changed", kScreenW / 2, kScreenH / 2);
+  g_cv.fillScreen(TFT_BLACK);
+  g_cv.setTextColor(TFT_WHITE, TFT_BLACK);
+  g_cv.setTextDatum(textdatum_t::middle_center);
+  g_cv.setTextSize(2);
+  g_cv.drawString(saved ? "Touch saved" : "Touch not changed", kScreenW / 2, kScreenH / 2);
+  g_cv.pushSprite(0, 0);
   delay(800);
+  g_cv.deleteSprite();
   g_lcd.setBrightness(prev_bright ? prev_bright : 255);
   return saved;
 }
 
 void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
   int32_t rx = 0, ry = 0, x = 0, y = 0;
-  const bool pressed = g_lcd.getTouchRaw(&rx, &ry);
+  const bool pressed = touch_raw(rx, ry);
   if (pressed) cal_map(rx, ry, x, y);
   // Holding anywhere for 8 s starts calibration, even if taps land in the
   // wrong place.
@@ -612,9 +846,9 @@ void build_qr_overlay() {
   lv_obj_add_flag(g_qr_overlay, LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(g_qr_overlay, on_qr_tap, LV_EVENT_CLICKED, nullptr);
 
-  // 200 px code leaves a 20 px quiet zone each side on the 240 px screen.
+  // Leaves a 20 px quiet zone each side of the code.
   g_qr = lv_qrcode_create(g_qr_overlay);
-  lv_qrcode_set_size(g_qr, 200);
+  lv_qrcode_set_size(g_qr, kScreenW - 40);
   lv_qrcode_set_dark_color(g_qr, lv_color_hex(0x000000));
   lv_qrcode_set_light_color(g_qr, lv_color_hex(0xFFFFFF));
   lv_obj_align(g_qr, LV_ALIGN_TOP_MID, 0, 20);
@@ -631,9 +865,9 @@ void build_qr_overlay() {
     return l;
   };
   g_qr_title = mk(&lv_font_montserrat_20);
-  lv_obj_align(g_qr_title, LV_ALIGN_TOP_MID, 0, 230);
+  lv_obj_align(g_qr_title, LV_ALIGN_TOP_MID, 0, kScreenW - 10);
   g_qr_caption = mk(&lv_font_montserrat_16);
-  lv_obj_align(g_qr_caption, LV_ALIGN_TOP_MID, 0, 256);
+  lv_obj_align(g_qr_caption, LV_ALIGN_TOP_MID, 0, kScreenW + 16);
   g_qr_countdown = mk(&lv_font_montserrat_16);
   lv_obj_set_style_text_color(g_qr_countdown, lv_color_hex(0x505050), 0);
   lv_obj_align(g_qr_countdown, LV_ALIGN_BOTTOM_MID, 0, -6);
@@ -906,10 +1140,10 @@ bool i2s_init() {
   cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(kSampleRate);
   cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
   cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
-  cfg.gpio_cfg.mclk = GPIO_NUM_4;
-  cfg.gpio_cfg.bclk = GPIO_NUM_5;
-  cfg.gpio_cfg.ws = GPIO_NUM_7;
-  cfg.gpio_cfg.dout = GPIO_NUM_8;
+  cfg.gpio_cfg.mclk = kI2sMclk;
+  cfg.gpio_cfg.bclk = kI2sBclk;
+  cfg.gpio_cfg.ws = kI2sWs;
+  cfg.gpio_cfg.dout = kI2sDout;
   cfg.gpio_cfg.din = I2S_GPIO_UNUSED;
   if (i2s_channel_init_std_mode(g_i2s_tx, &cfg) != ESP_OK) return false;
   return i2s_channel_enable(g_i2s_tx) == ESP_OK;
@@ -980,13 +1214,13 @@ namespace ui {
 // Debug aid: release the touch controller from reset and list I2C devices on
 // the touch bus. FT6336G should answer at 0x38.
 static void touch_i2c_probe() {
-  pinMode(18, OUTPUT);
-  digitalWrite(18, LOW);
+  pinMode(kTouchRst, OUTPUT);
+  digitalWrite(kTouchRst, LOW);
   delay(10);
-  digitalWrite(18, HIGH);
+  digitalWrite(kTouchRst, HIGH);
   delay(100);
-  pinMode(17, INPUT_PULLUP);
-  Wire.begin(16, 15, 100000);
+  pinMode(kTouchInt, INPUT_PULLUP);
+  Wire.begin(kI2cSda, kI2cScl, 100000);
   int found = 0;
   for (uint8_t a = 0x08; a < 0x78; a++) {
     Wire.beginTransmission(a);
@@ -995,7 +1229,7 @@ static void touch_i2c_probe() {
       found++;
     }
   }
-  if (!found) ui_log(true, "ui: i2c scan found no devices on SDA16/SCL15\n");
+  if (!found) ui_log(true, "ui: i2c scan found no devices on the touch bus\n");
   Wire.end();
 }
 
@@ -1003,12 +1237,13 @@ void begin(const Actions& actions) {
   g_actions = actions;
   touch_i2c_probe();
   g_lcd.init();
-  ui_log(true, "ui: touch driver %s\n", g_lcd.touch() ? "attached" : "missing");
+  board_touch_init();
+  ui_log(true, "ui: touch %s\n", touch_present() ? "ready" : "missing");
   audio_init();
   g_lcd.setRotation(0);  // portrait
   g_lcd.setBrightness(kBrightOn);
   cal_load();
-  if (!g_cal.valid && g_lcd.touch()) {
+  if (!g_cal.valid && touch_present()) {
     run_touch_calibration();  // first boot
   }
 
@@ -1027,6 +1262,7 @@ void begin(const Actions& actions) {
   lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_RGB565);
   lv_display_set_buffers(g_disp, g_buf1, g_buf2, buf_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(g_disp, flush_cb);
+  if (kNeedsX4Align) lv_display_add_event_cb(g_disp, x4_rounder_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
 
   // Dark default theme first, then our own high-contrast styles on top.
   lv_theme_t* th = lv_theme_default_init(g_disp, kAccent, kGood, true, &lv_font_montserrat_20);
