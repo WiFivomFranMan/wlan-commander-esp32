@@ -10,6 +10,7 @@
 
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
+#include <Wire.h>
 #include <lvgl.h>
 
 #include <cstdio>
@@ -112,7 +113,8 @@ void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
   const int32_t h = area->y2 - area->y1 + 1;
   g_lcd.startWrite();
   g_lcd.setAddrWindow(area->x1, area->y1, w, h);
-  g_lcd.writePixels(reinterpret_cast<lgfx::swap565_t*>(px_map), w * h);
+  // LVGL 9 RGB565 is native 16-bit on this CPU, so use rgb565_t (not swap565_t).
+  g_lcd.writePixels(reinterpret_cast<lgfx::rgb565_t*>(px_map), w * h);
   g_lcd.endWrite();
   lv_display_flush_ready(disp);
 }
@@ -120,6 +122,11 @@ void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
 void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
   int32_t x = 0, y = 0;
   if (g_lcd.getTouch(&x, &y)) {
+    static uint32_t last_log = 0;
+    if (millis() - last_log > 250) {
+      last_log = millis();
+      Serial.printf("ui: touch x=%ld y=%ld\n", (long)x, (long)y);
+    }
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = x;
     data->point.y = y;
@@ -182,8 +189,32 @@ void build_ui() {
 namespace wlc {
 namespace ui {
 
+// Debug aid: release the touch controller from reset and list I2C devices on
+// the touch bus. FT6336G should answer at 0x38.
+static void touch_i2c_probe() {
+  pinMode(18, OUTPUT);
+  digitalWrite(18, LOW);
+  delay(10);
+  digitalWrite(18, HIGH);
+  delay(100);
+  pinMode(17, INPUT_PULLUP);
+  Wire.begin(16, 15, 100000);
+  int found = 0;
+  for (uint8_t a = 0x08; a < 0x78; a++) {
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("ui: i2c device at 0x%02X\n", a);
+      found++;
+    }
+  }
+  if (!found) Serial.println("ui: i2c scan found no devices on SDA16/SCL15");
+  Wire.end();
+}
+
 void begin() {
+  touch_i2c_probe();
   g_lcd.init();
+  Serial.printf("ui: touch driver %s\n", g_lcd.touch() ? "attached" : "missing");
   g_lcd.setRotation(0);  // portrait
   g_lcd.setBrightness(150);
 
