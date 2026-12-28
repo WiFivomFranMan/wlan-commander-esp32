@@ -523,7 +523,7 @@ void ConfigStore::init_defaults(DeviceConfig& cfg) const {
   cfg.hostname = "wlc-console-" + suffix;
   cfg.ap_ssid = "WLC-Console-" + suffix;
   cfg.deployment_mode = "usb_ble";
-  cfg.usb_role = "otg_host_vcp";
+  cfg.usb_role = WLC_DEFAULT_USB_ROLE;
   cfg.security_tier = "high_permanent";
   cfg.default_port = "/dev/ttyS1";
   cfg.ports["/dev/ttyS1"] = PortDefaults{};

@@ -875,6 +875,12 @@ bool UsbSubsystemS3::hid_type(const std::string& text, bool send_enter) {
   return true;
 }
 
+void usb_cdc_log(const char* line) {
+  if (g_usb_cdc && line) {
+    g_usb_cdc->print(line);
+  }
+}
+
 }  // namespace wlc
 
 #else  // !CONFIG_IDF_TARGET_ESP32S3
@@ -885,6 +891,7 @@ UsbSubsystemS3::~UsbSubsystemS3() = default;
 bool UsbSubsystemS3::begin(const std::string&, SerialMux*, ControlRpc*, UsbLineCallback) { return false; }
 void UsbSubsystemS3::poll() {}
 bool UsbSubsystemS3::hid_type(const std::string&, bool) { return false; }
+void usb_cdc_log(const char*) {}
 
 }  // namespace wlc
 

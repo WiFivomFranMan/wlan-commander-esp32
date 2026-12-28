@@ -5,6 +5,7 @@
  */
 
 #include "wlc_ui.h"
+#include "wlc_usb_s3.h"
 
 #if WLC_HAS_UI
 
@@ -13,11 +14,30 @@
 #include <Wire.h>
 #include <lvgl.h>
 
+#include <cstdarg>
 #include <cstdio>
+#include <string>
 
 // Pins from docs/es3c28p-hardware.md (LCDWiki ES3C28P page). Not yet checked
 // against the schematic or a real board.
 namespace {
+
+
+// Debug lines go to UART0 and, when active, the USB CDC port. Boot-time
+// probe results are also kept and repeated every 5 s, because the USB port
+// re-enumerates on reset and a terminal usually misses the first lines.
+std::string g_boot_summary;
+
+void ui_log(bool keep, const char* fmt, ...) {
+  char buf[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  Serial.print(buf);
+  wlc::usb_cdc_log(buf);
+  if (keep) g_boot_summary += buf;
+}
 
 constexpr int kScreenW = 240;
 constexpr int kScreenH = 320;
@@ -125,7 +145,7 @@ void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
     static uint32_t last_log = 0;
     if (millis() - last_log > 250) {
       last_log = millis();
-      Serial.printf("ui: touch x=%ld y=%ld\n", (long)x, (long)y);
+      ui_log(false, "ui: touch x=%ld y=%ld\n", (long)x, (long)y);
     }
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = x;
@@ -203,18 +223,18 @@ static void touch_i2c_probe() {
   for (uint8_t a = 0x08; a < 0x78; a++) {
     Wire.beginTransmission(a);
     if (Wire.endTransmission() == 0) {
-      Serial.printf("ui: i2c device at 0x%02X\n", a);
+      ui_log(true, "ui: i2c device at 0x%02X\n", a);
       found++;
     }
   }
-  if (!found) Serial.println("ui: i2c scan found no devices on SDA16/SCL15");
+  if (!found) ui_log(true, "ui: i2c scan found no devices on SDA16/SCL15\n");
   Wire.end();
 }
 
 void begin() {
   touch_i2c_probe();
   g_lcd.init();
-  Serial.printf("ui: touch driver %s\n", g_lcd.touch() ? "attached" : "missing");
+  ui_log(true, "ui: touch driver %s\n", g_lcd.touch() ? "attached" : "missing");
   g_lcd.setRotation(0);  // portrait
   g_lcd.setBrightness(150);
 
@@ -225,7 +245,7 @@ void begin() {
   g_buf1 = static_cast<uint8_t*>(heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
   g_buf2 = static_cast<uint8_t*>(heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
   if (!g_buf1 || !g_buf2) {
-    Serial.println("ui: display buffer alloc failed");
+    ui_log(true, "ui: display buffer alloc failed\n");
     return;
   }
 
@@ -247,6 +267,12 @@ void poll() {
 }
 
 void update(const Snapshot& s) {
+  static uint32_t last_summary = 0;
+  if (millis() - last_summary >= 5000) {
+    last_summary = millis();
+    wlc::usb_cdc_log("ui: --- boot probe ---\n");
+    wlc::usb_cdc_log(g_boot_summary.c_str());
+  }
   if (!g_disp) return;
 
   lv_label_set_text(g_host_lbl, s.hostname.empty() ? "unprovisioned" : s.hostname.c_str());

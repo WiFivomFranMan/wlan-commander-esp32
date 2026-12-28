@@ -37,4 +37,8 @@ class UsbSubsystemS3 {
   UsbLineCallback on_cdc_line_;
 };
 
+// Writes a debug line to the USB CDC serial port when one is active
+// (device_composite or device_hid_kvm). No-op otherwise.
+void usb_cdc_log(const char* line);
+
 }  // namespace wlc

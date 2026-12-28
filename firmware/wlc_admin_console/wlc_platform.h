@@ -73,6 +73,17 @@
   #error "Unsupported target: define WLC_HOST_TEST or build for ESP32-S3 / ESP32-C5"
 #endif
 
+// Factory-default USB role. Boards whose only USB-C port is the chip's native
+// USB must default to a device role, or the port turns into a USB host at
+// boot and the computer sees no serial port or network adapter.
+#ifndef WLC_DEFAULT_USB_ROLE
+  #if defined(WLC_BOARD_ES3C28P)
+    #define WLC_DEFAULT_USB_ROLE "device_composite"
+  #else
+    #define WLC_DEFAULT_USB_ROLE "otg_host_vcp"
+  #endif
+#endif
+
 namespace wlc {
 
 uint64_t monotonic_ms();
