@@ -516,33 +516,56 @@ void cal_draw_target(int x, int y, int step, int total, const char* msg) {
 }
 
 // Waits for one deliberate tap and returns its averaged raw position.
-bool cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
+// Touch chips drop single readings while a finger is down, so a press only
+// counts as ended after 120 ms with no contact, and only starts after 3
+// readings in a row. Result: 1 = got a tap, 0 = timed out.
+int cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
   const uint32_t t0 = millis();
   int32_t x = 0, y = 0;
-  while (touch_raw(x, y)) {  // wait for any previous finger to lift
-    if (millis() - t0 > timeout_ms) return false;
+
+  // 1. Finger must be off the glass for 200 ms (ends any earlier press).
+  uint32_t clear_since = millis();
+  while (millis() - clear_since < 200) {
+    if (touch_raw(x, y)) clear_since = millis();
+    if (millis() - t0 > timeout_ms) return 0;
     delay(10);
   }
-  while (!touch_raw(x, y)) {
-    if (millis() - t0 > timeout_ms) return false;
+
+  // 2. Wait for a steady press: 3 readings in a row.
+  int hits = 0;
+  while (hits < 3) {
+    hits = touch_raw(x, y) ? hits + 1 : 0;
+    if (millis() - t0 > timeout_ms) return 0;
     delay(10);
   }
+
+  // 3. Collect until the finger has really lifted (120 ms of no contact).
   int64_t sx = 0, sy = 0;
   int n = 0;
   const uint32_t t1 = millis();
-  while (touch_raw(x, y)) {
-    if (millis() - t1 < 400) {  // average the first 400 ms of the press
-      sx += x;
-      sy += y;
-      n++;
+  uint32_t last_contact = millis();
+  while (millis() - last_contact < 120) {
+    if (touch_raw(x, y)) {
+      last_contact = millis();
+      if (millis() - t1 < 500) {  // average the first half second
+        sx += x;
+        sy += y;
+        n++;
+      }
     }
+    if (millis() - t1 > 10000) break;  // finger left resting on the glass
     delay(10);
   }
-  if (n == 0) return false;
+  if (n == 0) return 0;
   rx = (int32_t)(sx / n);
   ry = (int32_t)(sy / n);
-  delay(150);
-  return true;
+  return 1;
+}
+
+void cal_mark_done(int x, int y) {
+  g_cv.fillCircle(x, y, 10, TFT_GREEN);
+  g_cv.pushSprite(0, 0);
+  delay(250);
 }
 
 bool cal_solve(const int32_t rx[3], const int32_t ry[3], const int32_t sx[3], const int32_t sy[3], TouchCal& out) {
@@ -579,23 +602,37 @@ bool run_touch_calibration() {
     return false;
   }
   bool saved = false;
-  for (int attempt = 0; attempt < 2 && !saved; attempt++) {
+  bool timed_out = false;
+  const char* msg = "Tap the center of the cross";
+  for (int attempt = 0; attempt < 3 && !saved && !timed_out; attempt++) {
     int32_t rx[4], ry[4];
-    bool ok = true;
-    for (int i = 0; i < 4 && ok; i++) {
-      cal_draw_target(tx[i], ty[i], i + 1, 4, attempt ? "Close. Try again: tap the cross" : "Tap the center of the cross");
-      ok = cal_wait_tap(rx[i], ry[i], 30000);
+    for (int i = 0; i < 4; i++) {
+      cal_draw_target(tx[i], ty[i], i + 1, 4, msg);
+      if (!cal_wait_tap(rx[i], ry[i], 30000)) {
+        timed_out = true;
+        break;
+      }
+      ui_log(true, "ui: touch cal point %d raw x=%ld y=%ld\n", i + 1, (long)rx[i], (long)ry[i]);
+      cal_mark_done(tx[i], ty[i]);
     }
-    if (!ok) break;  // timed out: keep the old calibration
+    if (timed_out) break;  // nobody tapped for 30 s: keep the old calibration
     TouchCal c;
     const int32_t rx3[3] = {rx[0], rx[1], rx[2]}, ry3[3] = {ry[0], ry[1], ry[2]};
     const int32_t sx3[3] = {tx[0], tx[1], tx[2]}, sy3[3] = {ty[0], ty[1], ty[2]};
-    if (!cal_solve(rx3, ry3, sx3, sy3, c)) continue;
+    if (!cal_solve(rx3, ry3, sx3, sy3, c)) {
+      ui_log(true, "ui: touch cal points too close together, retrying\n");
+      msg = "Taps were too close. Try again";
+      continue;
+    }
     // Check the fourth point.
     const float ex = c.a * rx[3] + c.b * ry[3] + c.c - tx[3];
     const float ey = c.d * rx[3] + c.e * ry[3] + c.f - ty[3];
-    ui_log(true, "ui: touch cal check error %.1f px\n", sqrtf(ex * ex + ey * ey));
-    if (sqrtf(ex * ex + ey * ey) > 25.0f) continue;
+    const float err = sqrtf(ex * ex + ey * ey);
+    ui_log(true, "ui: touch cal check error %.1f px\n", err);
+    if (err > 30.0f) {
+      msg = "Last tap was off. Try again";
+      continue;
+    }
     g_cal = c;
     cal_save(c);
     saved = true;
@@ -605,8 +642,12 @@ bool run_touch_calibration() {
   g_cv.setTextDatum(textdatum_t::middle_center);
   g_cv.setTextSize(2);
   g_cv.drawString(saved ? "Touch saved" : "Touch not changed", kScreenW / 2, kScreenH / 2);
+  if (!saved) {
+    g_cv.setTextSize(1);
+    g_cv.drawString(timed_out ? "No tap for 30 s" : "Taps did not line up", kScreenW / 2, kScreenH / 2 + 26);
+  }
   g_cv.pushSprite(0, 0);
-  delay(800);
+  delay(saved ? 800 : 2000);
   g_cv.deleteSprite();
   g_lcd.setBrightness(prev_bright ? prev_bright : 255);
   return saved;
