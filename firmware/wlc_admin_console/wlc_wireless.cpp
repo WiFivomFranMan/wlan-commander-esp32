@@ -6,6 +6,7 @@
 
 #include "wlc_wireless.h"
 #include "wlc_ble_frag.h"
+#include "wlc_usb_s3.h"
 
 #if !WLC_TARGET_HOST
 
@@ -478,6 +479,15 @@ void ble_notify_ctl_json(const JsonValue& j) {
 
 class WlcBleServerCbs : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
+    {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "ble: connect from %s, free heap internal %u largest %u\n",
+               connInfo.getAddress().toString().c_str(),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+      Serial.print(msg);
+      usb_cdc_log(msg);
+    }
     g_wl.ble_conn_handle = connInfo.getConnHandle();
     g_wl.ble_connected = true;
     g_wl.ble_ctl_rx.reset();
@@ -492,7 +502,17 @@ class WlcBleServerCbs : public NimBLEServerCallbacks {
       pServer->updatePhy(connInfo.getConnHandle(), BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
     }
   }
-  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int) override {
+  void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason) override {
+    {
+      // reason is a NimBLE host code: 0x200 + HCI reason. 0x213 = the phone
+      // closed it, 0x216 = this board closed it, 0x208 = link timeout,
+      // 0x23E = connection failed to set up.
+      char msg[128];
+      snprintf(msg, sizeof(msg), "ble: disconnect reason 0x%03X, free heap internal %u\n", reason,
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+      Serial.print(msg);
+      usb_cdc_log(msg);
+    }
     g_wl.ble_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     g_wl.ble_connected = false;
     g_wl.ble_ctl_rx.reset();

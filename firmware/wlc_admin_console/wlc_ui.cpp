@@ -1379,6 +1379,14 @@ void update(const Snapshot& s) {
   if (millis() - last_summary >= 5000) {
     last_summary = millis();
     wlc::usb_cdc_log("ui: --- boot probe ---\n");
+    {
+      char hb[120];
+      snprintf(hb, sizeof(hb), "ui: up %lus, last reset reason %d, free heap internal %u largest %u\n",
+               (unsigned long)(millis() / 1000), (int)esp_reset_reason(),
+               (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+      wlc::usb_cdc_log(hb);
+    }
     wlc::usb_cdc_log(g_boot_summary.c_str());
   }
   if (!g_disp) return;
