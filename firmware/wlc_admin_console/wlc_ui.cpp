@@ -11,6 +11,7 @@
 
 #include <Arduino.h>
 #include <LovyanGFX.hpp>
+#include <Preferences.h>
 #include <Wire.h>
 #include <driver/i2s_std.h>
 #include <lvgl.h>
@@ -223,9 +224,175 @@ void set_screen(ScreenState st) {
   g_lcd.setBrightness(st == ScreenState::On ? kBrightOn : st == ScreenState::Dim ? kBrightDim : 0);
 }
 
-void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
+// ---------------------------------------------------------------------------
+// Touch calibration. Maps raw controller coordinates to screen pixels with an
+// affine transform (handles offset, scale, mirroring and swapped axes).
+// Saved in NVS namespace "wlc_ui". Runs on first boot, from the Setup tab,
+// or by holding a finger anywhere on the screen for 8 seconds.
+// ---------------------------------------------------------------------------
+struct TouchCal {
+  float a = 1, b = 0, c = 0;  // x = a*rx + b*ry + c
+  float d = 0, e = 1, f = 0;  // y = d*rx + e*ry + f
+  bool valid = false;
+};
+TouchCal g_cal;
+volatile bool g_cal_requested = false;
+uint32_t g_hold_start_ms = 0;
+constexpr uint32_t kHoldToCalibrateMs = 8000;
+
+void cal_load() {
+  Preferences p;
+  if (!p.begin("wlc_ui", true)) return;
+  TouchCal c;
+  if (p.getBytesLength("tcal") == sizeof(float) * 6) {
+    float v[6];
+    p.getBytes("tcal", v, sizeof(v));
+    c.a = v[0]; c.b = v[1]; c.c = v[2]; c.d = v[3]; c.e = v[4]; c.f = v[5];
+    c.valid = true;
+    g_cal = c;
+  }
+  p.end();
+}
+
+void cal_save(const TouchCal& c) {
+  Preferences p;
+  if (!p.begin("wlc_ui", false)) return;
+  const float v[6] = {c.a, c.b, c.c, c.d, c.e, c.f};
+  p.putBytes("tcal", v, sizeof(v));
+  p.end();
+}
+
+void cal_map(int32_t rx, int32_t ry, int32_t& x, int32_t& y) {
+  if (!g_cal.valid) {
+    x = rx;
+    y = ry;
+  } else {
+    x = (int32_t)lroundf(g_cal.a * rx + g_cal.b * ry + g_cal.c);
+    y = (int32_t)lroundf(g_cal.d * rx + g_cal.e * ry + g_cal.f);
+  }
+  x = std::max<int32_t>(0, std::min<int32_t>(kScreenW - 1, x));
+  y = std::max<int32_t>(0, std::min<int32_t>(kScreenH - 1, y));
+}
+
+void cal_draw_target(int x, int y, int step, int total, const char* msg) {
+  g_lcd.fillScreen(TFT_BLACK);
+  g_lcd.setTextColor(TFT_WHITE, TFT_BLACK);
+  g_lcd.setTextDatum(textdatum_t::middle_center);
+  g_lcd.setTextSize(2);
+  g_lcd.drawString("Touch setup", kScreenW / 2, kScreenH / 2 - 30);
+  g_lcd.setTextSize(1);
+  g_lcd.drawString(msg, kScreenW / 2, kScreenH / 2);
+  char buf[24];
+  snprintf(buf, sizeof(buf), "Point %d of %d", step, total);
+  g_lcd.drawString(buf, kScreenW / 2, kScreenH / 2 + 20);
+  g_lcd.drawFastHLine(x - 14, y, 29, TFT_YELLOW);
+  g_lcd.drawFastVLine(x, y - 14, 29, TFT_YELLOW);
+  g_lcd.drawCircle(x, y, 8, TFT_YELLOW);
+}
+
+// Waits for one deliberate tap and returns its averaged raw position.
+bool cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
+  const uint32_t t0 = millis();
   int32_t x = 0, y = 0;
-  const bool pressed = g_lcd.getTouch(&x, &y);
+  while (g_lcd.getTouchRaw(&x, &y)) {  // wait for any previous finger to lift
+    if (millis() - t0 > timeout_ms) return false;
+    delay(10);
+  }
+  while (!g_lcd.getTouchRaw(&x, &y)) {
+    if (millis() - t0 > timeout_ms) return false;
+    delay(10);
+  }
+  int64_t sx = 0, sy = 0;
+  int n = 0;
+  const uint32_t t1 = millis();
+  while (g_lcd.getTouchRaw(&x, &y)) {
+    if (millis() - t1 < 400) {  // average the first 400 ms of the press
+      sx += x;
+      sy += y;
+      n++;
+    }
+    delay(10);
+  }
+  if (n == 0) return false;
+  rx = (int32_t)(sx / n);
+  ry = (int32_t)(sy / n);
+  delay(150);
+  return true;
+}
+
+bool cal_solve(const int32_t rx[3], const int32_t ry[3], const int32_t sx[3], const int32_t sy[3], TouchCal& out) {
+  // Cramer's rule on [rx ry 1] * [a b c]^T = sx (and the same for y).
+  const double det = (double)rx[0] * (ry[1] - ry[2]) - (double)ry[0] * (rx[1] - rx[2]) +
+                     ((double)rx[1] * ry[2] - (double)rx[2] * ry[1]);
+  if (fabs(det) < 1.0) return false;
+  auto solve = [&](const int32_t v[3], float& p, float& q, float& r) {
+    p = (float)(((double)v[0] * (ry[1] - ry[2]) - (double)ry[0] * (v[1] - v[2]) +
+                 ((double)v[1] * ry[2] - (double)v[2] * ry[1])) / det);
+    q = (float)(((double)rx[0] * (v[1] - v[2]) - (double)v[0] * (rx[1] - rx[2]) +
+                 ((double)rx[1] * v[2] - (double)rx[2] * v[1])) / det);
+    r = (float)(((double)rx[0] * ((double)ry[1] * v[2] - (double)ry[2] * v[1]) -
+                 (double)ry[0] * ((double)rx[1] * v[2] - (double)rx[2] * v[1]) +
+                 (double)v[0] * ((double)rx[1] * ry[2] - (double)rx[2] * ry[1])) / det);
+  };
+  solve(sx, out.a, out.b, out.c);
+  solve(sy, out.d, out.e, out.f);
+  out.valid = true;
+  return true;
+}
+
+// Blocking. Draws straight to the panel, outside LVGL. Returns true if a new
+// calibration was saved.
+bool run_touch_calibration() {
+  const int32_t tx[4] = {30, kScreenW - 30, 30, kScreenW - 30};
+  const int32_t ty[4] = {30, 30, kScreenH - 30, kScreenH - 30};
+  const uint8_t prev_bright = g_lcd.getBrightness();
+  g_lcd.setBrightness(255);
+  bool saved = false;
+  for (int attempt = 0; attempt < 2 && !saved; attempt++) {
+    int32_t rx[4], ry[4];
+    bool ok = true;
+    for (int i = 0; i < 4 && ok; i++) {
+      cal_draw_target(tx[i], ty[i], i + 1, 4, attempt ? "Close. Try again: tap the cross" : "Tap the center of the cross");
+      ok = cal_wait_tap(rx[i], ry[i], 30000);
+    }
+    if (!ok) break;  // timed out: keep the old calibration
+    TouchCal c;
+    const int32_t rx3[3] = {rx[0], rx[1], rx[2]}, ry3[3] = {ry[0], ry[1], ry[2]};
+    const int32_t sx3[3] = {tx[0], tx[1], tx[2]}, sy3[3] = {ty[0], ty[1], ty[2]};
+    if (!cal_solve(rx3, ry3, sx3, sy3, c)) continue;
+    // Check the fourth point.
+    const float ex = c.a * rx[3] + c.b * ry[3] + c.c - tx[3];
+    const float ey = c.d * rx[3] + c.e * ry[3] + c.f - ty[3];
+    ui_log(true, "ui: touch cal check error %.1f px\n", sqrtf(ex * ex + ey * ey));
+    if (sqrtf(ex * ex + ey * ey) > 25.0f) continue;
+    g_cal = c;
+    cal_save(c);
+    saved = true;
+  }
+  g_lcd.fillScreen(TFT_BLACK);
+  g_lcd.setTextDatum(textdatum_t::middle_center);
+  g_lcd.setTextSize(2);
+  g_lcd.drawString(saved ? "Touch saved" : "Touch not changed", kScreenW / 2, kScreenH / 2);
+  delay(800);
+  g_lcd.setBrightness(prev_bright ? prev_bright : 255);
+  return saved;
+}
+
+void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
+  int32_t rx = 0, ry = 0, x = 0, y = 0;
+  const bool pressed = g_lcd.getTouchRaw(&rx, &ry);
+  if (pressed) cal_map(rx, ry, x, y);
+  // Holding anywhere for 8 s starts calibration, even if taps land in the
+  // wrong place.
+  if (pressed) {
+    if (!g_hold_start_ms) g_hold_start_ms = millis();
+    if (millis() - g_hold_start_ms >= kHoldToCalibrateMs) {
+      g_cal_requested = true;
+      g_hold_start_ms = 0;
+    }
+  } else {
+    g_hold_start_ms = 0;
+  }
   if (pressed) {
     g_last_activity_ms = millis();
     if (g_screen != ScreenState::On) {
@@ -430,6 +597,8 @@ void refresh_find_ui() {
   }
 }
 
+void on_calibrate(lv_event_t*) { g_cal_requested = true; }
+
 void build_qr_overlay() {
   g_qr_overlay = lv_obj_create(lv_layer_top());
   lv_obj_set_size(g_qr_overlay, kScreenW, kScreenH);
@@ -616,6 +785,9 @@ void build_ui() {
   g_setup_link_btn = make_button(setup, "Show setup link", on_setup_link);
   g_setup_qr_note = make_label(setup, &lv_font_montserrat_16, kWarn, "Finish the steps above first.");
   g_setup_qr_btn = make_button(setup, "Show pairing QR", on_pairing_qr);
+  make_button(setup, "Calibrate touch", on_calibrate);
+  make_label(setup, &lv_font_montserrat_16, kMuted,
+             "If taps land in the wrong place, hold a finger anywhere on the screen for 8 seconds.");
 
   build_qr_overlay();
 }
@@ -835,6 +1007,10 @@ void begin(const Actions& actions) {
   audio_init();
   g_lcd.setRotation(0);  // portrait
   g_lcd.setBrightness(kBrightOn);
+  cal_load();
+  if (!g_cal.valid && g_lcd.touch()) {
+    run_touch_calibration();  // first boot
+  }
 
   lv_init();
   lv_tick_set_cb(tick_cb);
@@ -866,6 +1042,17 @@ void begin(const Actions& actions) {
 
 void poll() {
   if (!g_disp) return;
+  if (g_cal_requested) {
+    g_cal_requested = false;
+    close_qr();
+    run_touch_calibration();
+    set_screen(ScreenState::On);
+    g_lcd.setBrightness(kBrightOn);
+    g_swallow_touch = true;  // the last calibration tap must not press a button
+    g_last_activity_ms = millis();
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+  }
   const uint32_t now = millis();
 
   // Stay awake while something needs the user's eyes.
