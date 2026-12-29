@@ -62,7 +62,9 @@ Requires [Arduino CLI](https://arduino.github.io/arduino-cli/), `esp32:esp32@3.3
 ./tests/host_console_tests/run_tests.sh
 ```
 
-Note: `build.sh` does not yet set `-fmacro-prefix-map=$HOME=...` with a private `ARDUINO_BUILD_CACHE_PATH`; add those flags (as in the C5 sniffer release script) before cutting a clean binary that omits build-host library paths.
+Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [boards](../../boards/README.md).
+
+`build.sh` writes no folder or user names of the build computer into the image, and the same source, revision, build time and tool versions give the same bytes in any folder. It takes the revision and build time from git, or from the file `SOURCE_REVISION` in a source archive.
 
 ## State and what was tested on real hardware
 
@@ -87,4 +89,4 @@ Note: `build.sh` does not yet set `-fmacro-prefix-map=$HOME=...` with a private 
 
 ## Licence
 
-**MIT** — see [`LICENSE`](../../LICENSE).
+The project's own source is **MIT**, see [`LICENSE`](../../LICENSE). The built image also contains third-party code under other licences, among them the Arduino core for ESP32 (**LGPL-2.1-or-later**): see [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt).

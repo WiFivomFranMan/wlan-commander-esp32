@@ -5,13 +5,28 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FW_DIR="$(cd "$SCRIPT_DIR/../../firmware/wlc_admin_console" && pwd)"
 BIN="$SCRIPT_DIR/wlc_host_tests"
 
+INC_LIBS=()
+LINK_LIBS=()
+if [ -d /opt/homebrew/opt/libsodium/include ]; then
+  INC_LIBS+=(-I/opt/homebrew/opt/libsodium/include)
+  LINK_LIBS+=(-L/opt/homebrew/opt/libsodium/lib)
+fi
+if [ -d /opt/homebrew/opt/openssl@3/include ]; then
+  INC_LIBS+=(-I/opt/homebrew/opt/openssl@3/include)
+  LINK_LIBS+=(-L/opt/homebrew/opt/openssl@3/lib)
+fi
+EXTRA_FLAGS=()
+if [ -n "${EXTRA_CXXFLAGS:-}" ]; then
+  read -r -a EXTRA_FLAGS <<< "$EXTRA_CXXFLAGS"
+fi
+
 clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
+  ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} \
   -DWLC_HOST_TEST=1 \
   -DWLC_FW_GIT='"hosttest"' \
   -DWLC_CONTRACT_PATH="\"$SCRIPT_DIR/../contract/provision-contract.json\"" \
   -I"$FW_DIR" \
-  -I/opt/homebrew/opt/libsodium/include \
-  -I/opt/homebrew/opt/openssl@3/include \
+  ${INC_LIBS[@]+"${INC_LIBS[@]}"} \
   "$FW_DIR/wlc_json.cpp" \
   "$FW_DIR/wlc_ble_frag.cpp" \
   "$FW_DIR/wlc_boot_button.cpp" \
@@ -22,8 +37,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
   "$FW_DIR/wlc_ctl_rpc.cpp" \
   "$FW_DIR/wlc_ssh_server.cpp" \
   "$SCRIPT_DIR/test_main.cpp" \
-  -L/opt/homebrew/opt/libsodium/lib -lsodium \
-  -L/opt/homebrew/opt/openssl@3/lib -lcrypto \
+  ${LINK_LIBS[@]+"${LINK_LIBS[@]}"} -lsodium -lcrypto \
   -pthread \
   -o "$BIN"
 
