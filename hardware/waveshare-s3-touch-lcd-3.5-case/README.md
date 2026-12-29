@@ -51,8 +51,6 @@ PETG, 0.4 mm nozzle, 0.2 mm layers, 4 walls, 20 % gyroid infill, 5 top and 4 bot
 
 ## Wiring
 
-![The open case with all wires](images/wiring.png)
-
 Straight jumper plugs do not fit under the screen board. Use the right-angle header: its long pins go into the board's socket, and the wires are soldered to the bent legs. The odd pins are the row at the edge of the board, and pin 1 is at the USB-C end.
 
 | MAX3232 module | CONSOLE 1 | CONSOLE 2 |
@@ -64,7 +62,8 @@ Straight jumper plugs do not fit under the screen board. Use the right-angle hea
 
 - The firmware for this board is not in this repository yet. It will use the same GPIO numbers.
 - Do not fit a camera: it uses the same four data pins.
-- Wire colours in the picture: red 3.3 V, black GND, orange from the board to the module, blue from the module to the board. **At the modules, go by the printed labels and not by the picture:** it shows the two data wires of CONSOLE 1 and CONSOLE 2 in different order.
+- **The pins on MAX3232 modules are not in the same order on every module, and that includes power and ground.** Plug each wire in by the label printed on your module: VCC, GND, TXD, RXD. Check VCC and GND twice before you switch on.
+- A wiring picture follows when the order has been read off a real module.
 - TX and RX are labelled differently from module to module. If no text arrives, swap the two data wires.
 - Cut the wires to about 13 cm for CONSOLE 1 and 15 cm for CONSOLE 2.
 - **Battery: compare + and − of the plug with the marks on the board before you connect it.** Plugs like this are often wired the other way round, and that can destroy the board or damage the battery. The lead needs about 62 mm.
