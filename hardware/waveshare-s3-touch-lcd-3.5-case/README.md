@@ -30,7 +30,7 @@ The case is 70.4 × 121.5 × 30.5 mm, and 71 mm wide with the buttons. The DB9 p
 | Battery tray | [`stl/battery-tray.stl`](stl/battery-tray.stl) | [`step/battery-tray.step`](step/battery-tray.step) |
 | Screen carrier | [`stl/screen-carrier.stl`](stl/screen-carrier.stl) | [`step/screen-carrier.step`](step/screen-carrier.step) |
 
-The STL files are already turned the right way for the print bed. The STEP files are in their assembled position and open in most CAD programs. [`source/`](source/) holds the text the parts were made from, in the Partdown format, with all sizes as named values. To change the case, most people will want the STEP files. In it, `tub` is the back shell, `lid` the front cover and `divider` the screen carrier.
+The STL files are already turned the right way for the print bed. The STEP files are in their assembled position and open in most CAD programs. [`source/`](source/) holds the text the parts were made from, in the Partdown format, with all sizes as named values. In it, `tub` is the back shell, `lid` the front cover and `divider` the screen carrier. To change the case, most people will want the STEP files.
 
 ## Print settings
 
@@ -64,7 +64,7 @@ Straight jumper plugs do not fit under the screen board. Use the right-angle hea
 
 - The firmware for this board is not in this repository yet. It will use the same GPIO numbers.
 - Do not fit a camera: it uses the same four data pins.
-- Wire colours in the picture: red 3.3 V, black GND, orange from the board to the module, blue from the module to the board.
+- Wire colours in the picture: red 3.3 V, black GND, orange from the board to the module, blue from the module to the board. **At the modules, go by the printed labels and not by the picture:** it shows the two data wires of CONSOLE 1 and CONSOLE 2 in different order.
 - TX and RX are labelled differently from module to module. If no text arrives, swap the two data wires.
 - Cut the wires to about 13 cm for CONSOLE 1 and 15 cm for CONSOLE 2.
 - **Battery: compare + and − of the plug with the marks on the board before you connect it.** Plugs like this are often wired the other way round, and that can destroy the board or damage the battery. The lead needs about 62 mm.
