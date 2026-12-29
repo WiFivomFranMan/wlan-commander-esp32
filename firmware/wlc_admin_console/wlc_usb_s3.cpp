@@ -740,6 +740,37 @@ uint16_t tud_network_xmit_cb(uint8_t* dst, void* ref, uint16_t arg) {
   return arg;
 }
 
+// Windows 11 fix (KB5124008, Sept 2026): usbncm.sys now rejects NTB parameters whose
+// wNdbInDivisor / wNdbOutDivisor are below 4 or not a power of 2, and stops the adapter with
+// Code 10. The TinyUSB 0.21 in the ESP32 core sends 1 for both from a const table in its
+// precompiled library. The S3 builds link with -Wl,--wrap=tud_control_xfer, so the NCM
+// driver's reply to GET_NTB_PARAMETERS passes through here and goes out with both set to 4,
+// the same values as upstream TinyUSB PR #3914. Every other control transfer is passed on.
+bool __real_tud_control_xfer(uint8_t rhport, tusb_control_request_t const* request, void* buffer, uint16_t len);
+
+bool __wrap_tud_control_xfer(uint8_t rhport, tusb_control_request_t const* request, void* buffer, uint16_t len) {
+  constexpr uint8_t kNcmGetNtbParameters = 0x80;
+  constexpr uint16_t kNtbParametersLen = 28;
+  constexpr size_t kInDivisorOffset = 8;
+  constexpr size_t kOutDivisorOffset = 20;
+  if (request && buffer && len == kNtbParametersLen &&
+      request->bmRequestType_bit.type == TUSB_REQ_TYPE_CLASS &&
+      request->bmRequestType_bit.recipient == TUSB_REQ_RCPT_INTERFACE &&
+      request->bmRequestType_bit.direction == TUSB_DIR_IN &&
+      request->bRequest == kNcmGetNtbParameters &&
+      static_cast<const uint8_t*>(buffer)[0] == kNtbParametersLen) {  // wLength field of the table
+    // static: the data stage reads this buffer after we return
+    alignas(4) static uint8_t patched[kNtbParametersLen];
+    std::memcpy(patched, buffer, kNtbParametersLen);
+    patched[kInDivisorOffset] = 4;
+    patched[kInDivisorOffset + 1] = 0;
+    patched[kOutDivisorOffset] = 4;
+    patched[kOutDivisorOffset + 1] = 0;
+    return __real_tud_control_xfer(rhport, request, patched, len);
+  }
+  return __real_tud_control_xfer(rhport, request, buffer, len);
+}
+
 bool tud_network_recv_cb(const uint8_t* src, uint16_t size) {
   if (!g_ncm.netif || !src || size == 0) {
     tud_network_recv_renew();
