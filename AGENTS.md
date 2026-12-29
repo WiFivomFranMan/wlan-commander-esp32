@@ -66,7 +66,7 @@ A board brings its pins, its drivers and its documents. It never brings a copy o
 4. **Identity:** the board reports its own model name, so that an update made for another board can be refused.
 5. **Setup:** the first setup must work over the board's own USB port.
 6. **Documents:** `boards/<maker>-<model>/README.md`, made from [boards/TEMPLATE.md](boards/TEMPLATE.md).
-7. **Case, if there is one:** `hardware/<maker>-<model>-case/` with the editable source, STL files, a README and the CC BY 4.0 licence. Say whether it was printed and whether the board fitted.
+7. **Case, if there is one:** `hardware/<maker>-<model>-case/` with the editable source (OpenSCAD or STEP), STL files, a README and the CC BY 4.0 licence. Say whether it was printed and whether the board fitted.
 
 A board is **community** until a maintainer owns one and has tested it. Only boards tested by a maintainer get released binaries.
 
@@ -80,7 +80,7 @@ This matters more here than clean code, because reviewers often do not have your
 
 ## Never
 
-- Never commit passwords, keys, tokens, real network names, MAC or IP addresses, serial numbers of your boards, or captures from a real network. Use made-up values, for example addresses from `192.0.2.0/24`.
+- Never commit passwords, keys, tokens, real network names, MAC or IP addresses, serial numbers of your boards, or captures from a real network. Use made-up values, for example network addresses from `192.0.2.0/24` and hardware addresses that begin with `00:00:5E:00:53`.
 - Never let a file or commit carry personal details by accident. Use the GitHub no-reply address as commit e-mail, and look inside STEP, 3MF, PNG and JPG files: they can hold names, folders, printer accounts and places. No printer files (G-code, sliced 3MF).
 - Never commit firmware binaries, and do not change version numbers, `manifest.json`, `ota.json`, `experimental.json`, `touchscreen.json`, `index.html`, `keys/` or the binaries in `firmware/`. Released boards, the app and the website read them at these addresses. Maintainers change them at a release.
 - Never add GitHub Actions or another hosted build. Maintainers build and publish on their own computers.

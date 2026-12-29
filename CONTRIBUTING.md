@@ -15,17 +15,17 @@ Thank you for helping. Repairs, new boards and printable cases are all welcome.
 
 ## Boards: tested by us, or community
 
-- **Tested by us:** we own the board, test every release on it and publish firmware for it.
+- **Tested by us:** we own the board and publish firmware for it. What was tried with each version is in [docs/STATUS.md](docs/STATUS.md).
 - **Community:** the author tested it. The source is here, and you build it yourself.
 
-How to add one: [AGENTS.md, "Adding a board"](AGENTS.md#adding-a-board). Please send a photo of it running.
+How to add one: [AGENTS.md, "Adding a board"](AGENTS.md#adding-a-board). Please send a photo of it running, without location data and without labels that show addresses or serial numbers.
 
 ## What we need to say yes
 
 1. One topic, as small as possible.
 2. The tests pass.
 3. You say honestly what ran on a real board and what did not.
-4. No passwords, network names or addresses, also not in pictures.
+4. No passwords, network names or addresses, also not in pictures. Commits show your e-mail address for ever: use GitHub's no-reply address.
 5. The licence of everything you took from elsewhere allows it.
 
 Code is published under the licence of its folder, cases under CC BY 4.0. You keep your copyright, and we name you.
