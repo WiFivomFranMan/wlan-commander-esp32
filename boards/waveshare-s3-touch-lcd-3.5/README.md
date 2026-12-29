@@ -66,7 +66,7 @@ This needs `lvgl@9.5.0` in addition to the libraries of the [S3 console](../../f
 
 **Known problems:**
 
-- The board restarted by itself twice under constant serial load during development. It has not happened since the log is written in larger pieces, but the cause is not proven.
+- The board restarted by itself twice under constant serial load during development. It has not happened since the log is written in larger pieces. The main task also had little stack left on boards with a screen; it now has twice as much. Which of the two was the cause is not proven.
 - At full load a few characters are lost, probably while the log is being written to flash.
 
 ## Case

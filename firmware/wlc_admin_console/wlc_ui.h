@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Kevin Franzen / WLAN Geeks LLC
  * SPDX-License-Identifier: MIT
  *
+ * Written by slientnight (github.com/slientnight/wlan-commander-esp32, MIT).
+ *
  * Touchscreen UI for boards whose pins.h sets WLC_HAS_SCREEN; it reaches the hardware only through
  * board::Driver. On every other target these calls compile to nothing, so the main firmware does not
  * need #if guards around them.

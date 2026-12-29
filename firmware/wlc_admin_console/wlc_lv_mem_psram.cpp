@@ -3,6 +3,8 @@
  * Copyright (c) 2026 Kevin Franzen / WLAN Geeks LLC
  * SPDX-License-Identifier: MIT
  *
+ * Written by slientnight (github.com/slientnight/wlan-commander-esp32, MIT).
+ *
  * LVGL memory hooks for the touchscreen builds (LV_USE_STDLIB_MALLOC =
  * LV_STDLIB_CUSTOM). Every LVGL object, style and draw buffer goes to PSRAM,
  * so the screen does not use up the internal RAM that Bluetooth, Wi-Fi, USB

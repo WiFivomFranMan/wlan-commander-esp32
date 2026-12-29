@@ -33,9 +33,10 @@ The DevKitC pin map collides with this board (GPIO 15-18 are touch, GPIO 48 is S
 | Status LED | 42 |
 | BOOT | 0 |
 
+The display, touch, sound and battery drivers are in `firmware/wlc_admin_console/src/boards/lcdwiki_es3c28p/`.
+
 ## Open questions
 
 - Is the USB-C port native USB (GPIO 19/20) or behind a USB-UART chip? This decides whether `device_composite`, `device_hid_kvm` and `otg_host_vcp` can work.
 - Does the single-wire RGB LED on GPIO 42 work with `neopixelWrite`?
 - Do GPIO 2, 3, 14, 21 carry any strapping or boot behavior on this board?
-- The display, touch, sound and battery drivers are in `firmware/wlc_admin_console/src/boards/lcdwiki_es3c28p/`.

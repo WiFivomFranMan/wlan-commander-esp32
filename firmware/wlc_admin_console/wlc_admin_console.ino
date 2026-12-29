@@ -29,6 +29,11 @@
 
 using namespace wlc;
 
+#if WLC_HAS_UI
+// LVGL draws and answers taps in loop(). Measured: 7.3 of the usual 8 KB after a few pages.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+#endif
+
 namespace {
 
 NvsKvBackend g_kv;
@@ -262,8 +267,9 @@ void handle_usb_ctl_line(const std::string& raw_line, std::function<void(const s
     SerialPortInfo pi;
     g_mux.get_port_info("/dev/ttyS1", pi);
     char out[160];
-    snprintf(out, sizeof(out), "WLCSTAT busy=%d tx=%llu rx=%llu lost=%lld maxloop=%ums slowest=%s %ums", load_rows != 0, pi.tx_bytes, pi.rx_bytes,
-             (long long)(pi.tx_bytes - pi.rx_bytes), (unsigned)g_max_loop_ms, g_slow_stage, (unsigned)g_slow_stage_ms);
+    snprintf(out, sizeof(out), "WLCSTAT busy=%d tx=%llu rx=%llu lost=%lld maxloop=%ums slowest=%s %ums stack-used=%u", load_rows != 0, pi.tx_bytes, pi.rx_bytes,
+             (long long)(pi.tx_bytes - pi.rx_bytes), (unsigned)g_max_loop_ms, g_slow_stage, (unsigned)g_slow_stage_ms,
+             (unsigned)(getArduinoLoopTaskStackSize() - uxTaskGetStackHighWaterMark(nullptr)));
     reply_fn(out);
     return;
   }

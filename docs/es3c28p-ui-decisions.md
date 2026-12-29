@@ -36,6 +36,10 @@ All changes go through `ConfigStore::stage_config`, the same commit-confirm path
 - Show private keys, password hashes, or Wi-Fi and mesh secrets.
 - Clear the log.
 
+## Live view
+
+A live view of each port exists. It has no PIN: anybody at the screen can read the last 400 lines.
+
 ## Not built yet
 
-- Send break (hold-to-confirm), log screen (hidden until an optional PIN is set), optional PIN (a live view of each port exists and has no PIN: anybody at the screen can read its last 400 lines), named port profiles, port alerts.
+- Send break (hold-to-confirm), log screen (hidden until an optional PIN is set), optional PIN, named port profiles, port alerts.
