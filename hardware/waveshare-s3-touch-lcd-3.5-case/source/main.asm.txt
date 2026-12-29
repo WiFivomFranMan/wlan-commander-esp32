@@ -1,0 +1,12 @@
+partdown 3
+assembly "Dual console case" {
+  use tub = part("tub.part")
+  use tray = part("tray.part")
+  use carrier = part("divider.part")
+  use lid = part("lid.part")
+
+  // The four printed parts in their assembled position. Boards, battery and screws are left out.
+  joint tray_in = prismatic(tub.o, tray.o, same_way: true, limit: 0..60 mm)
+  joint carrier_in = prismatic(tub.o, carrier.o, same_way: true, limit: 0..120 mm)
+  joint lid_in = prismatic(tub.o, lid.o, same_way: true, limit: 0..190 mm)
+}

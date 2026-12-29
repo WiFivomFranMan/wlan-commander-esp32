@@ -1,0 +1,90 @@
+partdown 3
+part "Front cover" {
+  use tub = part("tub.part")
+  material "PETG"
+  color "#4d5b68"
+  made by print(walls: 4, infill: 20)
+  or made by print(process: "SLS"), material "PA12"
+
+  param top_z = 30.5 mm in 30.3..31.5 mm "Total thickness of the case"
+  param lip_t = 1.2 mm in 1..1.6 mm "Frame over the glass edge"
+  param glass_gap = 0.3 mm in 0.2..0.5 mm "Gap around the glass"
+  param insert_d = 3.5 mm in 2.1..4 mm "Hole for the M2.5 heat-set insert"
+
+  let half_out = tub.half_in + tub.wall
+  let rim_z = tub.rim_z
+  let px = tub.port_x
+
+  // The outside of the cover. It lies on the back shell's rim.
+  sketch outside_plan on xy(rim_z) { outline = rect(2 * half_out, 121.5 mm, center: [0, 11.85 mm], corner: [4.5 mm, 4.5 mm, 2 mm, 2 mm]) }
+  outside = extrude(outside_plan, top_z - rim_z)
+  front_bevel = chamfer(edges(outside.top, outside.sides), 1.2 mm)
+
+  // Pocket for the glass, 61 x 92.44. The frame in front of it keeps the glass from falling out.
+  sketch glass_plan on xy(top_z - lip_t) { glass = rect(61 mm + 2 * glass_gap, 92.44 mm + 2 * glass_gap, corner: 6.3 mm) }
+  glass_pocket = cut(glass_plan, depth: top_z - lip_t - rim_z + 1 mm)
+  sketch view_plan on outside.top { view = rect(58 mm, 89.4 mm, corner: 4.5 mm) }
+  view_opening = cut(view_plan)
+  view_bevel = chamfer(edges(view_opening.walls, outside.top), 0.7 mm)
+
+  // Room above the MAX3232 boards for jumper plugs.
+  sketch bay_plan on xy(top_z - 1.8 mm) { bay = rect(2 * tub.half_in, 17.4 mm, center: [0, 57 mm], corner: 0.5 mm) }
+  bay = cut(bay_plan, depth: top_z - 1.8 mm - rim_z + 1 mm)
+
+  // Room for the wires that come over from the screen side to the plugs.
+  sketch wire_room_plan on xy(top_z - 1.8 mm) { gaps = rect(10 mm, 2.4 mm, center: [-6.1 mm, 47.4 mm]) + rect(10.4 mm, 4.1 mm, center: [25.4 mm, 46.55 mm]) }
+  wire_room = cut(wire_room_plan, depth: top_z - 1.8 mm - rim_z + 1 mm)
+
+  // Rim that drops inside the back shell and lines the two up.
+  sketch rim_plan on xy(rim_z + 0.1 mm) { rims = rect(1.6 mm, 86 mm, center: [31.8 mm, 5 mm]) + rect(1.6 mm, 86 mm, center: [-31.8 mm, 5 mm]) }
+  rims = extrude(rim_plan, 1.7 mm, down: true)
+
+  // Fills the gap above the three buttons.
+  sketch brow_plan on xy(rim_z + 0.1 mm) { brow = rect(half_out - tub.half_in - 0.2 mm, 25.8 mm, center: [(half_out + tub.half_in + 0.2 mm) / 2, -16.5 mm]) }
+  brow = extrude(brow_plan, 2 mm, down: true)
+
+  // Block over both DB9 plates. The narrow ribs under it stand behind the plates and take the
+  // push of a plug.
+  sketch block_plan on xy(top_z - 1.6 mm) { block = rect(65.2 mm, 6.9 mm, center: [0, 69.05 mm]) }
+  db9_block = extrude(block_plan, top_z - 1.6 mm - 20.05 mm, down: true)
+  sketch rib_plan on xy(20.2 mm) { ribs = rect(26 mm, 1.7 mm, center: [-px, 66.45 mm]) + rect(26 mm, 1.7 mm, center: [px, 66.45 mm]) }
+  push_ribs = extrude(rib_plan, 1.8 mm, down: true)
+
+  // why: upper half of the DB9 front grab from the S3 console case, flush with the end.
+  let shell_gap = formula(c, is: polygon([[c - 10.45 mm, 16 mm], [c - 10.45 mm, 16.83 mm], [c - 9.95 mm, 19.23 mm], [c + 9.95 mm, 19.23 mm], [c + 10.45 mm, 16.83 mm], [c + 10.45 mm, 16 mm]]))
+  sketch grab_plan on xz(-71.3 mm) {
+    wall = rect(65.3 mm, 11.2 mm, center: [0, 22.43 mm])
+    left_port = shell_gap(-px)
+    right_port = shell_gap(px)
+    outline = wall - left_port - right_port
+  }
+  front_grab = extrude(grab_plan, 1.3 mm, down: true)
+
+  // Two tabs with heat-set inserts hang beside the MAX3232 boards.
+  sketch tab_plan on xy(top_z - 1.6 mm) { tabs = rect(4.4 mm, 7 mm, center: [30.4 mm, 58.6 mm]) + rect(4.4 mm, 7 mm, center: [-30.4 mm, 58.6 mm]) }
+  db9_tabs = extrude(tab_plan, top_z - 1.6 mm - 18 mm, down: true)
+  // Two thin tongues at the USB end. They slide down past the glass, and the screws pin them.
+  sketch tongue_plan on xy(rim_z + 0.1 mm) { tongues = rect(1.6 mm, 5 mm, center: [31.75 mm, tub.screw_usb]) + rect(1.6 mm, 5 mm, center: [-31.75 mm, tub.screw_usb]) }
+  tongues = extrude(tongue_plan, 8.1 mm, down: true)
+  sketch pin_plan on yz(35 mm) { pins = circle(d: 2.9 mm, center: [tub.screw_usb, tub.screw_z]) }
+  pin_holes = cut(pin_plan, depth: 70 mm)
+  frame insert_r2 = place(origin: [32.6 mm, tub.screw_db, tub.screw_z], z: [1, 0, 0], x: [0, 1, 0])
+  frame insert_l2 = place(origin: [-32.6 mm, tub.screw_db, tub.screw_z], z: [-1, 0, 0], x: [0, -1, 0])
+  sketch insert_r2_plan on insert_r2 { hole = circle(d: insert_d) }
+  insert_hole_r2 = cut(insert_r2_plan, depth: 4.5 mm)
+  sketch insert_l2_plan on insert_l2 { hole = circle(d: insert_d) }
+  insert_hole_l2 = cut(insert_l2_plan, depth: 4.5 mm)
+
+  // Names of the ports and buttons.
+  sketch words_plan on outside.top {
+    port_1 = text("CONSOLE 1", height: 3.4 mm, font: bold, at: [-px, 56.5 mm], align: center)
+    port_2 = text("CONSOLE 2", height: 3.4 mm, font: bold, at: [px, 56.5 mm], align: center)
+    pwr = move(turn(text("PWR", height: 2.4 mm, font: bold, at: [0, 0], align: center), 90 deg), by: [33 mm, -26.2 mm])
+    rst = move(turn(text("RST", height: 2.4 mm, font: bold, at: [0, 0], align: center), 90 deg), by: [33 mm, -16.7 mm])
+    boot = move(turn(text("BOOT", height: 2.4 mm, font: bold, at: [0, 0], align: center), 90 deg), by: [33 mm, -6.6 mm])
+  }
+  words = cut(words_plan, depth: 0.6 mm)
+
+  frame print_bed = place(outside.top, at: [0, 0])
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

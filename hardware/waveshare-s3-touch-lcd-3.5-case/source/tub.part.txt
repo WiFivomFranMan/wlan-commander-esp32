@@ -1,0 +1,150 @@
+partdown 3
+part "Back shell" {
+  material "PETG"
+  color "#e8691b"
+  made by print(walls: 4, infill: 20)
+  or made by print(process: "SLS"), material "PA12"
+
+  param half_in = 32.8 mm in 32.6..34 mm "Half the inside width"
+  param wall = 2.4 mm in 2..3 mm "Side walls"
+  param rim_z = 26 mm in 25.6..26.4 mm "Height of the back shell"
+  param floor_t = 1.8 mm in 1.6..2.4 mm "Floor"
+  // why: 0.6 is the skin under the magnet ring. Thicker loses pull.
+  param magnet_skin = 0.6 mm in 0.4..0.8 mm "Plastic between magnet and metal"
+  // why: 56.42 and 45.4 give a pocket for a 55.92 x 46.95 x 3.98 ring.
+  param ring_out = 56.42 mm in 56..57 mm "Magnet pocket, outside"
+  param ring_in = 45.4 mm in 44..46 mm "Magnet pocket, inside"
+  param port_x = 17 mm in 16.6..17 mm "DB9 centers, each side of the middle"
+
+  let half_out = half_in + wall
+  let usb_end = -48.9 mm
+  let db_end = 72.6 mm
+  let mid_y = (usb_end + db_end) / 2
+  let ring_y = 11.85 mm
+
+  // The outside of the back shell, lying on its back.
+  sketch outside_plan on xy { outline = rect(2 * half_out, db_end - usb_end, center: [0, mid_y], corner: [4.5 mm, 4.5 mm, 2 mm, 2 mm]) }
+  outside = extrude(outside_plan, rim_z)
+  back_bevel = chamfer(edges(outside.bottom, outside.sides), 1.2 mm)
+
+  // Room for the parts. It stops 1.4 short of the DB9 end, which leaves the front lip.
+  sketch room_plan on xy(rim_z) { room = rect(2 * half_in, 117.7 mm, center: [0, 12.35 mm], corner: [2.1 mm, 2.1 mm, 0 mm, 0 mm]) }
+  room = cut(room_plan, depth: rim_z - floor_t)
+
+  // Raised bed that holds the magnet ring.
+  sketch ring_bed_plan on xy(1 mm) { bed = circle(d: 61 mm, center: [0, ring_y]) & rect(65.7 mm, 100 mm) }
+  ring_bed = extrude(ring_bed_plan, 3.6 mm)
+  sketch ring_plan on xy(4.6 mm) { ring = circle(d: ring_out, center: [0, ring_y]) - circle(d: ring_in, center: [0, ring_y]) }
+  ring_pocket = cut(ring_plan, depth: 4.6 mm - magnet_skin)
+
+  // Pegs that keep the battery tray in place.
+  sketch pegs_plan on xy(1 mm) { pegs = circle(d: 8 mm, center: [0, ring_y]) + circle(d: 8 mm, center: [0, -30 mm]) }
+  pegs = extrude(pegs_plan, 4.5 mm)
+
+  // Four posts carry the screen through the divider plate.
+  sketch post_plan on xy(1 mm) { posts = repeat(rect(5.4 mm, 6.8 mm, center: [30.3 mm, 0]) + rect(5.4 mm, 6.8 mm, center: [-30.3 mm, 0]), at: [[0, -36 mm], [0, 36 mm]]) }
+  screen_posts = extrude(post_plan, 15.4 mm)
+  // Pegs through the carrier's ears. They take the push of a USB plug, so the glass doesn't.
+  sketch key_plan on xy(16.3 mm) { keys = repeat(circle(d: 2.8 mm), at: [[29.8 mm, 37.3 mm], [-29.8 mm, 37.3 mm], [29.8 mm, -37.3 mm], [-29.8 mm, -37.3 mm]]) }
+  carrier_keys = extrude(key_plan, 1.4 mm)
+
+  // Wall behind the MAX3232 boards. It takes the push when a cable is plugged in.
+  sketch stop_plan on yz(-half_in - 0.1 mm) { stop = rect(2.5 mm, 6.3 mm, center: [41.65 mm, 4.15 mm]) }
+  rear_stop = extrude(stop_plan, 2 * half_in + 0.2 mm)
+
+  // Catches over the back edge of each board, same as in the S3 console case.
+  sketch catch_1_plan on yz(-port_x - 14.15 mm) { catch = polygon([[40.4 mm, 1.2 mm], [42.9 mm, 1.2 mm], [42.9 mm, 7.64 mm], [43.25 mm, 7.64 mm], [44.25 mm, 8.64 mm], [44.25 mm, 9.04 mm], [43.35 mm, 9.94 mm], [40.4 mm, 9.94 mm]]) }
+  catch_1 = extrude(catch_1_plan, 5.75 mm)
+  sketch catch_2_plan on yz(port_x - 14.15 mm) { catch = polygon([[40.4 mm, 1.2 mm], [42.9 mm, 1.2 mm], [42.9 mm, 7.64 mm], [43.25 mm, 7.64 mm], [44.25 mm, 8.64 mm], [44.25 mm, 9.04 mm], [43.35 mm, 9.94 mm], [40.4 mm, 9.94 mm]]) }
+  catch_2 = extrude(catch_2_plan, 5.75 mm)
+
+  // Pads under the boards, clear of the solder tails.
+  sketch pad_plan on xy(1 mm) { pads = repeat(rect(24 mm, 5 mm, center: [-2 mm, 45 mm]) + rect(29 mm, 2.7 mm, center: [0, 67.65 mm]), at: [[-port_x, 0], [port_x, 0]]) }
+  board_pads = extrude(pad_plan, 4.8 mm)
+
+  // Seat under each DB9 plate. Its inner face also stops the board.
+  sketch seat_plan on xy(1 mm) { seats = rect(2 * half_in + 0.2 mm, 2 mm, center: [0, 70.3 mm]) }
+  plate_seat = extrude(seat_plan, 6.34 mm)
+
+  // Wall between the two boards.
+  sketch divider_plan on xy(1 mm) { divider = rect(2.4 mm, 32.1 mm, center: [0, 56.45 mm]) }
+  divider = extrude(divider_plan, 15.6 mm)
+
+  // why: this outline is the DB9 front grab from the S3 console case. The lip stays in front of the
+  // plate's lower edge, so a pulled cable can't drag the board out.
+  let window = formula(c, is: polygon([[c - 16.1 mm, 27 mm], [c - 16.1 mm, 10.42 mm], [c - 10.35 mm, 10.42 mm], [c - 9.6 mm, 8.02 mm], [c + 9.6 mm, 8.02 mm], [c + 10.35 mm, 10.42 mm], [c + 16.1 mm, 10.42 mm], [c + 16.1 mm, 27 mm]]))
+  sketch window_plan on xz(-71.2 mm) {
+    left_port = window(-port_x)
+    right_port = window(port_x)
+    top_gap = rect(4 mm, 11 mm, center: [0, 22.1 mm])
+  }
+  db9_windows = cut(window_plan, depth: 3 mm)
+
+  // USB-C, with room for the plug's plastic body.
+  sketch usb_plan on xz(48.9 mm) { usb = slot(from: [-2.7 mm, 20.38 mm], to: [2.7 mm, 20.38 mm], width: 8 mm) }
+  usb_port = cut(usb_plan, depth: 2.6 mm)
+  usb_bevel = chamfer(edges(usb_port.walls, outside.front), 0.8 mm)
+
+  // Light holes for the two LEDs and a hole for the microphone.
+  sketch light_plan on xz(48.9 mm) { lights = repeat(circle(d: 1.8 mm), at: [[-10 mm, 21.1 mm], [10 mm, 21.1 mm]]) + circle(d: 1.4 mm, center: [-17.75 mm, 21.1 mm]) }
+  light_holes = cut(light_plan, depth: 2.6 mm)
+
+  // Tunnel that leads a microSD card from the wall to the socket.
+  sketch sd_block_plan on xz(-16.6 mm) { block = polygon([[half_in + 0.1 mm, 11.8 mm], [27.7 mm, 17 mm], [27.7 mm, 24.1 mm], [half_in + 0.1 mm, 24.1 mm]]) }
+  sd_block = extrude(sd_block_plan, 17.4 mm, down: true)
+  sketch sd_slot_plan on yz(half_out) { slot = rect(15 mm, 3.2 mm, center: [25.3 mm, 20.8 mm], corner: 0.8 mm) }
+  sd_slot = cut(sd_slot_plan, depth: 7.8 mm)
+  // Finger recess, so the card can be pushed in past the wall.
+  sketch scoop_out on yz(half_out + 0.1 mm) { mouth = rect(17 mm, 7 mm, center: [25.3 mm, 20.4 mm], corner: 3 mm) }
+  sketch scoop_in on yz(30.6 mm) { mouth = rect(15 mm, 3.2 mm, center: [25.3 mm, 20.8 mm], corner: 0.8 mm) }
+  sd_scoop = cut(loft: [scoop_in, scoop_out])
+
+  // PWR, RESET and BOOT are springy strips in the side wall. They stay at the back shell so the
+  // glass can pass them when the screen goes in.
+  param button_t = 1.2 mm in 0.8..1.6 mm "Button strip thickness"
+  sketch button_thin_plan on xy(rim_z) { thin = rect(half_out - button_t - half_in + 0.1 mm, 26.2 mm, center: [(half_out - button_t + half_in - 0.1 mm) / 2, -16.5 mm]) }
+  button_thinning = cut(button_thin_plan, depth: 21 mm)
+  sketch button_slit_plan on yz(half_out + 0.1 mm) {
+    slits = repeat(rect(0.7 mm, 21.1 mm, center: [0, 15.55 mm]), at: [[-29.25 mm, 0], [-20.75 mm, 0], [-12.25 mm, 0], [-3.75 mm, 0]])
+    top = rect(26.2 mm, 2.6 mm, center: [-16.5 mm, 24.8 mm])
+  }
+  button_slits = cut(button_slit_plan, depth: 2.6 mm)
+  // Stems reach to 0.3 from the switches on the screen board.
+  let stem = formula(t, is: polygon([[half_out - button_t + 0.1 mm, 21.4 mm], [27.15 mm, 21.4 mm], [27.15 mm, 19.6 mm], [half_out - button_t + 0.1 mm, 12.65 mm + t]]))
+  sketch stem_1_plan on xz(26.5 mm) { stem_1 = stem(0 mm) }
+  stem_1 = extrude(stem_1_plan, 3 mm, down: true)
+  sketch stem_2_plan on xz(18 mm) { stem_2 = stem(0 mm) }
+  stem_2 = extrude(stem_2_plan, 3 mm, down: true)
+  sketch stem_3_plan on xz(9.5 mm) { stem_3 = stem(0 mm) }
+  stem_3 = extrude(stem_3_plan, 3 mm, down: true)
+  // Raised pads on PWR and BOOT. RESET stays flush, so it isn't pressed by accident.
+  sketch pad_mark_plan on yz(half_out - 0.2 mm) { marks = rect(5 mm, 7 mm, center: [-25 mm, 18.5 mm], corner: 2 mm) + rect(5 mm, 7 mm, center: [-8 mm, 18.5 mm], corner: 2 mm) }
+  button_pads = extrude(pad_mark_plan, 0.8 mm, draft: 30 deg)
+
+  // Vents beside the screen board, on the side with no buttons.
+  sketch vent_plan on yz(-half_in + 0.2 mm) { vents = repeat(slot(from: [-29 mm, 9 mm], to: [-29 mm, 20 mm], width: 1.8 mm), at: row(from: [0, 0], to: [25 mm, 0], count: 6)) }
+  vents = cut(vent_plan, depth: 2.7 mm)
+
+  // Four M2.5 screws close the case, two at each end.
+  param screw_z = 21.6 mm in 21..22 mm "Height of the closing screws"
+  let screw_usb = -42.6 mm
+  let screw_db = 58.6 mm
+  // Blocks in the USB corners. The cover's tongues drop in between them and the side walls. Each
+  // screw goes through the wall and the tongue, and cuts its own thread in the block.
+  sketch block_plan on xy(1 mm) { blocks = rect(5.2 mm, 6.5 mm, center: [28.1 mm, -43.35 mm]) + rect(5.2 mm, 6.5 mm, center: [-28.1 mm, -43.35 mm]) }
+  screw_blocks = extrude(block_plan, 23.3 mm)
+  param pilot_d = 2.1 mm in 2..2.3 mm "Hole that the USB-end screws cut into"
+  sketch pilot_right_plan on yz(30.8 mm) { pilot = circle(d: pilot_d, center: [screw_usb, screw_z]) }
+  pilot_right = cut(pilot_right_plan, depth: 4.4 mm)
+  sketch pilot_left_plan on yz(-26.4 mm) { pilot = circle(d: pilot_d, center: [screw_usb, screw_z]) }
+  pilot_left = cut(pilot_left_plan, depth: 4.4 mm)
+  screw_right = hole(outside.right, at: [[screw_usb, screw_z], [screw_db, screw_z]], d: 2.9 mm, countersink_d: 5.2 mm, depth: 2.6 mm)
+  screw_left = hole(outside.left, at: [[-screw_usb, screw_z], [-screw_db, screw_z]], d: 2.9 mm, countersink_d: 5.2 mm, depth: 2.6 mm)
+
+  frame print_bed = place(outside.bottom, at: [0, 0])
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  frame screw_r1 = place(outside.right, at: [screw_usb, screw_z])
+  frame screw_r2 = place(outside.right, at: [screw_db, screw_z])
+  frame screw_l1 = place(outside.left, at: [-screw_usb, screw_z])
+  frame screw_l2 = place(outside.left, at: [-screw_db, screw_z])
+}

@@ -1,0 +1,42 @@
+partdown 3
+part "Battery tray" {
+  use tub = part("tub.part")
+  material "PETG"
+  color "#c9ced2"
+  made by print(walls: 3, infill: 20)
+  or made by print(process: "SLS"), material "PA12"
+
+  param cell_w = 35.77 mm in 34..37 mm "Battery width"
+  param cell_l = 68.19 mm in 64..70 mm "Battery length"
+  param room = 0.8 mm in 0.4..1.6 mm "Free space around the battery"
+  param tray_t = 1.15 mm in 1..1.4 mm "Tray floor over the magnet ring"
+  let base_z = 4.65 mm
+  let near_y = -36.8 mm
+  let half_w = (cell_w + room) / 2
+  let long = cell_l + 1 mm
+
+  // The floor covers the magnet ring and holds it down in its pocket. Its sides are flat so the
+  // tray can drop in past the microSD tunnel.
+  sketch floor_plan on xy(base_z) {
+    strip = rect(2 * half_w + 2.4 mm, 77 mm, center: [0, 0.4 mm])
+    disc = circle(d: 59 mm, center: [0, 11.85 mm]) & rect(54.4 mm, 57 mm, center: [0, 11.4 mm])
+    outline = strip + disc
+  }
+  floor = extrude(floor_plan, tray_t)
+
+  // Walls around the battery. The gap at the USB end lets the lead out.
+  sketch walls_plan on floor.top {
+    outer = rect(2 * half_w + 2.4 mm, long + 2.4 mm, center: [0, near_y + long / 2], corner: 1.2 mm)
+    inner = rect(2 * half_w, long, center: [0, near_y + long / 2])
+    lead_gap = rect(2 * half_w - 8 mm, 6 mm, center: [0, near_y - 1.2 mm])
+    finger_gap = rect(60 mm, 18 mm, center: [0, 0])
+    outline = outer - inner - lead_gap - finger_gap
+  }
+  walls = extrude(walls_plan, 16.2 mm - base_z - tray_t)
+
+  // Holes for the two pegs in the back shell.
+  peg_holes = hole(floor.top, at: [[0, 11.85 mm], [0, -30 mm]], d: 8.4 mm)
+
+  frame print_bed = place(floor.bottom, at: [0, 0])
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

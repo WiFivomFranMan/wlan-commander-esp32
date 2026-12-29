@@ -1,0 +1,33 @@
+partdown 3
+part "Screen carrier" {
+  material "PETG"
+  color "#c9ced2"
+  made by print(walls: 3, infill: 30)
+  or made by print(process: "SLS"), material "PA12"
+
+  param plate_t = 1.2 mm in 1..1.6 mm "Thickness"
+  param screw_d = 2.4 mm in 2.2..2.6 mm "Holes for the M2 screws"
+  let top_z = 17.6 mm
+
+  // Plate between the battery and the screen board. The screen's four M2 posts screw onto it, and
+  // its ears rest on the posts in the back shell. The long notch clears the pin header
+  // and the small one clears the microSD tunnel.
+  // The opening at the battery socket lets you plug and unplug the battery with the carrier on.
+  sketch plan on xy(top_z) {
+    plate = rect(53.6 mm, 75.2 mm)
+    ears = repeat(rect(64.8 mm, 7.1 mm, corner: 1 mm), at: [[0, -36.25 mm], [0, 36.25 mm]])
+    header_gap = rect(12 mm, 43.4 mm, center: [-25 mm, 0])
+    card_gap = rect(6 mm, 2.6 mm, center: [30.4 mm, 33.3 mm])
+    battery_gap = rect(19.4 mm, 10.6 mm, center: [-17.7 mm, -26 mm], corner: 1 mm)
+    outline = plate + ears - header_gap - card_gap - battery_gap
+  }
+  plate = extrude(plan, plate_t, down: true)
+  screw_holes = hole(plate.end, at: grid(center: [0, 0], count: [2, 2], step: [48.5 mm, 72 mm]), d: screw_d)
+
+  // Holes for the pegs on the posts.
+  key_holes = hole(plate.end, at: [[29.8 mm, 37.3 mm], [-29.8 mm, 37.3 mm], [29.8 mm, -37.3 mm], [-29.8 mm, -37.3 mm]], d: 3.2 mm)
+
+  frame print_bed = place(plate.start, at: [0, 0])
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+  frame screws = axis(screw_holes, at: plate.end)
+}
