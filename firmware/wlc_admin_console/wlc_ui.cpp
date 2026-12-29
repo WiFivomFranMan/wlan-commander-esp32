@@ -349,7 +349,7 @@ void x4_rounder_cb(lv_event_t* e) {
 lv_display_t* g_disp = nullptr;
 lv_obj_t* g_tabs = nullptr;
 
-constexpr size_t kBufLines = 40;
+constexpr size_t kBufLines = 30;  // two internal DMA buffers of 30 lines
 alignas(4) uint8_t* g_buf1 = nullptr;
 alignas(4) uint8_t* g_buf2 = nullptr;
 
@@ -2068,6 +2068,8 @@ bool codec_init() {
 bool i2s_init() {
   i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
   chan_cfg.auto_clear = true;
+  chan_cfg.dma_desc_num = 3;    // small DMA ring: beeps only, and it lives in internal RAM
+  chan_cfg.dma_frame_num = 128;
   if (i2s_new_channel(&chan_cfg, &g_i2s_tx, nullptr) != ESP_OK) return false;
 
   i2s_std_config_t cfg{};

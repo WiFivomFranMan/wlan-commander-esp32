@@ -27,7 +27,7 @@ build_es3c28p() {
   local cache_dir="/tmp/wlc-es3c28p-console-cache"
   mkdir -p "$out_dir" "$cache_dir"
   # LVGL is configured by flags (no lv_conf.h); the C files need them too.
-  local lv_flags="-DLV_CONF_SKIP=1 -DLV_COLOR_DEPTH=16 -DLV_USE_STDLIB_MALLOC=LV_STDLIB_CLIB -DLV_FONT_MONTSERRAT_16=1 -DLV_FONT_MONTSERRAT_20=1 -DLV_FONT_MONTSERRAT_28=1 -DLV_USE_QRCODE=1"
+  local lv_flags="-DLV_CONF_SKIP=1 -DLV_COLOR_DEPTH=16 -DLV_USE_STDLIB_MALLOC=LV_STDLIB_CUSTOM -DLV_FONT_MONTSERRAT_16=1 -DLV_FONT_MONTSERRAT_20=1 -DLV_FONT_MONTSERRAT_28=1 -DLV_USE_QRCODE=1"
   echo "==> Building ES3C28P 2.8in touch board (WLC_FW_GIT=$FW_GIT) -> $out_dir"
   "$ARDUINO_CLI" compile \
     --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
@@ -45,7 +45,7 @@ build_es3c35p() {
   local cache_dir="/tmp/wlc-es3c35p-console-cache"
   mkdir -p "$out_dir" "$cache_dir"
   # LVGL is configured by flags (no lv_conf.h); the C files need them too.
-  local lv_flags="-DLV_CONF_SKIP=1 -DLV_COLOR_DEPTH=16 -DLV_USE_STDLIB_MALLOC=LV_STDLIB_CLIB -DLV_FONT_MONTSERRAT_16=1 -DLV_FONT_MONTSERRAT_20=1 -DLV_FONT_MONTSERRAT_28=1 -DLV_USE_QRCODE=1"
+  local lv_flags="-DLV_CONF_SKIP=1 -DLV_COLOR_DEPTH=16 -DLV_USE_STDLIB_MALLOC=LV_STDLIB_CUSTOM -DLV_FONT_MONTSERRAT_16=1 -DLV_FONT_MONTSERRAT_20=1 -DLV_FONT_MONTSERRAT_28=1 -DLV_USE_QRCODE=1"
   echo "==> Building ES3C35P 3.5in touch board (WLC_FW_GIT=$FW_GIT) -> $out_dir"
   "$ARDUINO_CLI" compile \
     --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
