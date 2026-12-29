@@ -65,6 +65,12 @@ MIT and GPL-3.0-or-later code live side by side in this repository in separate d
 
 ---
 
+## Helping, and adding a board
+
+Repairs, new boards and printable cases are welcome: [`CONTRIBUTING.md`](CONTRIBUTING.md). If you work with a coding agent, it should read [`AGENTS.md`](AGENTS.md). Boards with their own wiring are listed in [`boards/`](boards/README.md).
+
+---
+
 ## Status, measurements and fixed addresses
 
 - Project status table (versions, where published, what works, what was never tried): [`docs/STATUS.md`](docs/STATUS.md)
