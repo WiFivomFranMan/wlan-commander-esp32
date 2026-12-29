@@ -899,6 +899,24 @@ void test_provision_contract() {
   }
 }
 
+void test_full_log_starts_over_without_overwriting() {
+  struct CountingStorage : MemoryLogStorage {
+    int shredded = 0, removed = 0;
+    bool shred_file(const std::string& slot) override { shredded++; return MemoryLogStorage::shred_file(slot); }
+    bool remove_file(const std::string& slot) override { removed++; return MemoryLogStorage::shred_file(slot); }
+  } storage;
+  FlightRecorder rec(&storage, 2048, 8192);
+  const std::string row = std::string(78, 'x') + "\r\n";
+  for (int i = 0; i < 400; i++) rec.record("/dev/ttyS1", reinterpret_cast<const uint8_t*>(row.data()), row.size(), i);
+  rec.record("/dev/ttyS1", reinterpret_cast<const uint8_t*>("the end\r\n"), 9, 401);
+  rec.flush();
+  EXPECT_TRUE(storage.removed > 0);
+  EXPECT_EQ(storage.shredded, 0);
+  EXPECT_TRUE(rec.read_tail(512).find("the end") != std::string::npos);
+  EXPECT_TRUE(rec.shred_and_clear());  // a wipe still overwrites both halves
+  EXPECT_EQ(storage.shredded, 2);
+}
+
 int main() {
   test_crypto_and_ble_handshake();
   test_ble_fragmentation();
@@ -906,6 +924,7 @@ int main() {
   test_rpc_autobaud_and_permissions();
   test_provision_contract();
   test_boot_button_power_up_guard();
+  test_full_log_starts_over_without_overwriting();
   test_real_openssh_integration();
 
   std::cout << "\nSummary: " << g_pass << " assertions passed, " << g_fail << " failed." << std::endl;

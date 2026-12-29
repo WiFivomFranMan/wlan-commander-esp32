@@ -23,6 +23,9 @@ class WlcLogStorage {
   virtual bool read_file(const std::string& slot_name, std::vector<uint8_t>& out) = 0;
   virtual bool file_size(const std::string& slot_name, size_t& size_out) = 0;
   virtual bool shred_file(const std::string& slot_name) = 0;
+  // Makes room when a slot is full. Not for a wipe: that is shred_file(), which overwrites first and
+  // held up the main loop for more than four seconds here.
+  virtual bool remove_file(const std::string& slot_name) { return shred_file(slot_name); }
 };
 
 class MemoryLogStorage : public WlcLogStorage {
@@ -82,6 +85,7 @@ class LittleFSLogStorage : public WlcLogStorage {
   bool read_file(const std::string& slot_name, std::vector<uint8_t>& out) override;
   bool file_size(const std::string& slot_name, size_t& size_out) override;
   bool shred_file(const std::string& slot_name) override;
+  bool remove_file(const std::string& slot_name) override;
 
  private:
   std::string path_for(const std::string& slot_name) const;

@@ -6,6 +6,12 @@
 
 #include "wlc_usb_s3.h"
 
+// Development only: 0 builds an image without the USB network, for a computer that already has
+// another sensor at 198.18.42.1. The USB serial port stays.
+#ifndef WLC_USB_NETWORK
+  #define WLC_USB_NETWORK 1
+#endif
+
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 
 #include <Arduino.h>
@@ -791,6 +797,10 @@ bool tud_network_recv_cb(const uint8_t* src, uint16_t size) {
 
 }  // extern "C"
 
+// A whole setup command must fit: the core keeps 256 characters by default and drops the rest
+// while the main loop is busy.
+constexpr size_t kCdcRxBufferBytes = 8192;
+
 UsbSubsystemS3::~UsbSubsystemS3() = default;
 
 bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlRpc* rpc, UsbLineCallback on_cdc_line) {
@@ -827,18 +837,25 @@ bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlR
   }
 
   if (usb_role == "device_composite") {
+#if WLC_USB_NETWORK
     esp_netif_init();
     init_ncm_netif();
 
     g_ncm.enabled = true;
+#endif
     g_usb_cdc = new USBCDC(0);
+#if WLC_USB_NETWORK
     tinyusb_enable_interface(USB_INTERFACE_CUSTOM, TUD_CDC_NCM_DESC_LEN, load_ncm_descriptor);
+#endif
     USB.productName("WLAN Commander Console");
     USB.manufacturerName("WLAN Geeks LLC");
     USB.onEvent(on_usb_device_event);
     USB.begin();
+    g_usb_cdc->setRxBufferSize(kCdcRxBufferBytes);
     g_usb_cdc->begin(115200);
+#if WLC_USB_NETWORK
     ncm_ip_ = "198.18.42.1";
+#endif
     return true;
   }
 
@@ -849,6 +866,7 @@ bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlR
     USB.productName("WLAN Commander Crash-Cart KVM");
     USB.manufacturerName("WLAN Geeks LLC");
     USB.begin();
+    g_usb_cdc->setRxBufferSize(kCdcRxBufferBytes);
     g_usb_cdc->begin(115200);
     return true;
   }

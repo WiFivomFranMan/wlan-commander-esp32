@@ -262,10 +262,12 @@ void SerialMux::poll_all() {
   }
   uint8_t buf[512];
   for (const auto& t : targets) {
-    uint32_t ferr = 0;
-    size_t got = t.backend->poll_rx(buf, sizeof(buf), &ferr);
-    if (got > 0) {
-      ingest_rx(t.path, buf, got, ferr);
+    // Catch up after a slow pass, but leave the other ports and tasks their turn.
+    for (int i = 0; i < 8; i++) {
+      uint32_t ferr = 0;
+      const size_t got = t.backend->poll_rx(buf, sizeof(buf), &ferr);
+      if (got > 0) ingest_rx(t.path, buf, got, ferr);
+      if (got < sizeof(buf)) break;
     }
   }
 }
@@ -331,7 +333,7 @@ bool EspUartBackend::begin(uint32_t baud, uint8_t data_bits, char parity, uint8_
   cfg.rx_flow_ctrl_thresh = 122;
   cfg.source_clk = UART_SCLK_DEFAULT;
 
-  if (uart_driver_install(static_cast<uart_port_t>(uart_num_), 2048, 1024, 0, nullptr, 0) != ESP_OK) {
+  if (uart_driver_install(static_cast<uart_port_t>(uart_num_), kUartRxBufferBytes, 1024, 0, nullptr, 0) != ESP_OK) {
     return false;
   }
   if (uart_param_config(static_cast<uart_port_t>(uart_num_), &cfg) != ESP_OK ||

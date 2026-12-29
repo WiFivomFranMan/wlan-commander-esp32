@@ -18,6 +18,10 @@
 
 namespace wlc {
 
+// Every write opens, extends and closes a file, about 0.1 s on the S3. In pieces of 1 KB a port at
+// 115200 baud kept the main loop too busy to read it. The timer in loop() still writes every 5 s.
+static constexpr size_t kFlushBytes = WLC_TARGET_S3 ? 8192 : 1024;
+
 bool MemoryLogStorage::append_chunk(const std::string& slot_name, const uint8_t* data, size_t len, size_t max_slot_bytes) {
   std::vector<uint8_t>* dst = nullptr;
   if (slot_name == "log_a") {
@@ -158,6 +162,12 @@ bool LittleFSLogStorage::file_size(const std::string& slot_name, size_t& size_ou
   return true;
 }
 
+bool LittleFSLogStorage::remove_file(const std::string& slot_name) {
+  if (!init()) return false;
+  const std::string path = path_for(slot_name);
+  return !LittleFS.exists(path.c_str()) || LittleFS.remove(path.c_str());
+}
+
 bool LittleFSLogStorage::shred_file(const std::string& slot_name) {
   if (!init()) return false;
   std::string path = path_for(slot_name);
@@ -218,7 +228,7 @@ void FlightRecorder::append_ram(const std::string& formatted) {
   }
   pending_flush_ += formatted;
   total_recorded_bytes_ += formatted.size();
-  if (pending_flush_.size() >= 1024) {
+  if (pending_flush_.size() >= kFlushBytes) {
     flush();
   }
 }
@@ -269,9 +279,9 @@ void FlightRecorder::flush() {
                               reinterpret_cast<const uint8_t*>(pending_flush_.data()),
                               pending_flush_.size(),
                               persist_slot_bytes_)) {
-    // Rotate to alternate slot and shred old alternate
+    // Go on in the other slot, on top of what it held
     active_slot_ = (active_slot_ == "log_a") ? "log_b" : "log_a";
-    storage_->shred_file(active_slot_);
+    storage_->remove_file(active_slot_);
     storage_->append_chunk(active_slot_,
                            reinterpret_cast<const uint8_t*>(pending_flush_.data()),
                            pending_flush_.size(),

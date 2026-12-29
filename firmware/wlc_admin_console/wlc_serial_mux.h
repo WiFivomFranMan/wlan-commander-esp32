@@ -110,6 +110,10 @@ class SerialMux {
 };
 
 #if !WLC_TARGET_HOST
+// The main loop empties this. A pass can take a quarter of a second (writing the log to flash,
+// drawing the screen), which is 3 KB at 115200 baud. More than 4 KB is placed in PSRAM on the S3.
+constexpr int kUartRxBufferBytes = WLC_TARGET_S3 ? 32768 : 2048;
+
 class EspUartBackend : public WlcSerialPortBackend {
  public:
   EspUartBackend(int uart_num, int tx_pin, int rx_pin, int rts_pin = -1, int cts_pin = -1);
