@@ -38,4 +38,4 @@ All changes go through `ConfigStore::stage_config`, the same commit-confirm path
 
 ## Not built yet
 
-- Send break (hold-to-confirm), log screen (hidden until an optional PIN is set), optional PIN, named port profiles, port alerts.
+- Send break (hold-to-confirm), log screen (hidden until an optional PIN is set), optional PIN (a live view of each port exists and has no PIN: anybody at the screen can read its last 400 lines), named port profiles, port alerts.

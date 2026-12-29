@@ -34,7 +34,7 @@ The 2x16 header has 3.3 V levels. For RS-232, put a MAX3232 module between the h
 - **Hardware flow control** is off by default. Switching it on for port 1 switches port 2 off. It uses GPIO40 (RTS, header pin 11) and GPIO41 (CTS, pin 13), which the case below does not reach.
 - **Do not connect anything to GPIO0** (header pin 20). It is the BOOT button, and holding it low for 10 seconds erases all settings.
 - **The USB-C port gives no power.** A USB console cable would need its own 5 V.
-- **Battery:** check the polarity of the plug before you connect it. There is no standard for this connector. The firmware charges with 200 mA, up to 4.1 V.
+- **Battery:** check the polarity of the plug before you connect it. There is no standard for this connector. **The speaker socket takes the same plug.** In Waveshare's numbered picture the battery socket is 18, the speaker is 7. The firmware charges with 200 mA, up to 4.1 V.
 
 ## Build and flash
 
@@ -61,6 +61,8 @@ This needs `lvgl@9.5.0` in addition to the libraries of the [S3 console](../../f
 | Battery | The power chip reports a level and charging. Running from the battery: not tried |
 
 **Not tried:** Bluetooth with the app, SSH, Wi-Fi, a real serial cable or MAX3232, sound, the PWR button, turning the screen, updating over an older version.
+
+**Who can read the live view:** anybody at the screen can read the last 400 lines of each serial port, without signing in, also when only keys are allowed over the network. The lines are gone after a restart; the log on the board stays.
 
 **Known problems:**
 

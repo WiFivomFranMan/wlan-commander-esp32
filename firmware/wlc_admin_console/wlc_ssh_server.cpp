@@ -68,6 +68,7 @@ constexpr uint8_t SSH_MSG_CHANNEL_FAILURE = 100;
 constexpr uint32_t kMaxSshPacketLen = 35000;
 constexpr uint32_t kLocalWindowInit = 65536;
 constexpr uint32_t kLocalMaxPacket = 8192;
+// Other programs recognise a console by this line as well. Never change it.
 const char* kServerBanner = "SSH-2.0-WLANCommander_1.0";
 
 void close_sock(int fd) {
@@ -1065,6 +1066,8 @@ class SshSessionRunner {
   }
 
   void send_shell_banner() {
+    // Other programs recognise a console by the product name in this text, because a host name can
+    // be anything. Keep it, on every board (tests/host_console_tests checks it).
     std::string out = "\r\n=== WLAN Commander Console (" + std::string(WLC_PRODUCT_NAME) + ") ===\r\n";
     out += "Attached: " + active_port_ + " | Role: " + authed_role_ +
            " | Ctrl-] menu (b=Break, l=Log, i=LED, 1..9=Port, q=Quit)\r\n\r\n";

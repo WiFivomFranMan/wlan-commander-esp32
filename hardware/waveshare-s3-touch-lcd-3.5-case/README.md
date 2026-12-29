@@ -62,7 +62,7 @@ Straight jumper plugs do not fit under the screen board. Use the right-angle hea
 | Data from the board to the module | GPIO17, pin 16 | GPIO47, pin 21 |
 | Data from the module to the board | GPIO18, pin 18 | GPIO48, pin 23 |
 
-- The firmware for this board is not in this repository yet. It will use the same GPIO numbers.
+- The firmware for this board uses the same GPIO numbers: [Waveshare ESP32-S3-Touch-LCD-3.5](../../boards/waveshare-s3-touch-lcd-3.5/README.md). It is in development.
 - Do not fit a camera: it uses the same four data pins.
 - **The pins on MAX3232 modules are not in the same order on every module, and that includes power and ground.** Plug each wire in by the label printed on your module: VCC, GND, TXD, RXD. Check VCC and GND twice before you switch on.
 - A wiring picture follows when the order has been read off a real module.

@@ -34,7 +34,7 @@ S3 console, needs [Arduino CLI](https://arduino.github.io/arduino-cli/), `esp32:
 ./firmware/wlc_admin_console/build.sh s3
 ```
 
-Set `ARDUINO_CLI=/path/to/arduino-cli` if it is not in `/opt/homebrew/bin`. Build with the script, not with the Arduino IDE: the script sets flags the firmware needs.
+Set `ARDUINO_CLI=/path/to/arduino-cli` if it is not in your `PATH`. Build with the script, not with the Arduino IDE: the script sets flags the firmware needs.
 
 Tests of the S3 console that need no board (clang, libsodium, OpenSSL 3), with real SSH connections:
 

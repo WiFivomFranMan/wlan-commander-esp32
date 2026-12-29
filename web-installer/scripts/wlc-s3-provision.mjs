@@ -540,6 +540,7 @@ export function createConsoleBundle(nodes, now = new Date()) {
     throw new Error('At least one provisioned node is required to export .wlc-console.json.');
   }
   return {
+    // The file names no product: programs recognise a console file by this text. Never change it.
     schema: 'wlc.console.profile.v1',
     created_at: now.toISOString(),
     nodes: nodes.map((n) => ({

@@ -43,6 +43,7 @@ Experimental dual-partition ESP-IDF firmware for the Waveshare ESP32-C5-Touch-LC
 Out-of-band serial console server (`wlc_admin_console`) for 16 MB ESP32-S3 N16R8 boards (with an unshipped ESP32-C5 UART build target). Unprovisioned boards boot with Wi-Fi completely off; once set up over USB, they bridge RS-232 (MAX3232) or USB serial ports to the WLAN Commander app over Bluetooth LE and to SSHv2 (`ssh-ed25519`) over wired USB-C CDC-NCM, a rescue SoftAP, or Wi-Fi.
 
 - Firmware guide, pinouts, SSH/BLE contracts and host tests: [`firmware/wlc_admin_console/README.md`](firmware/wlc_admin_console/README.md)
+- Also for boards with a touch screen, which you build yourself: [`boards/`](boards/README.md)
 - Setup and connection walkthrough: <https://wlancommander.com/guides/serial-console/>
 - Printed case, with its source: [`hardware/s3-console-case/`](hardware/s3-console-case/README.md)
 - Handheld case for the Waveshare 3.5 inch S3 board with two serial ports, not printed yet: [`hardware/waveshare-s3-touch-lcd-3.5-case/`](hardware/waveshare-s3-touch-lcd-3.5-case/README.md)

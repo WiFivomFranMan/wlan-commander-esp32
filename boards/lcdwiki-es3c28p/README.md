@@ -10,6 +10,6 @@ A 2.8 inch touch screen board with two serial ports. Pins, wiring and open quest
 
 This needs `lvgl@9.5.0` and `LovyanGFX@1.2.36` in addition to the libraries of the [S3 console](../../firmware/wlc_admin_console/README.md#build).
 
-**Tested:** The author reports on a real board: the USB network with Windows 11. The rest of the author's tests are not listed here.
+**Tested:** By its author on a real board, with Windows 11: the USB network and its address ([issue #2](https://github.com/WiFivomFranMan/wlan-commander-esp32/issues/2)). What else was tried is not listed here.
 
-**Changed since:** the display, touch, sound and battery code was moved behind the common board interface, and a live view of the serial ports was added. In this form the firmware was only compiled for this board, not tried on it.
+**Changed since:** the display, touch, sound and battery code was moved behind the common board interface, and a live view of the serial ports was added. In this form the firmware was only compiled for this board, not tried on it. The live view of a serial port shows its last 400 lines to anybody at the screen, without signing in.

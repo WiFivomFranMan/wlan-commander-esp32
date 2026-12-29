@@ -566,6 +566,14 @@ void test_real_openssh_integration() {
   EXPECT_TRUE(tty_usb0.tx_captured().find("show version") != std::string::npos);
   EXPECT_TRUE(pico_out.find("SHOW VERSION") != std::string::npos);
 
+  // The first SSH line and the welcome text are how other programs recognise a console.
+  std::string first_line = run_shell_capture(ssh_base + "-v true 2>&1", rc);
+  EXPECT_TRUE(first_line.find("software version WLANCommander_1.0") != std::string::npos);
+  // The welcome text of an interactive session names the product: other programs recognise a
+  // console by it. Ctrl-] and q end the session.
+  std::string welcome = run_shell_capture("printf '\\035q' | " + ssh_base + "-tt", rc);
+  EXPECT_TRUE(welcome.find("(esp32-s3-console)") != std::string::npos);
+
   // 6. Verify unauthorized key is rejected cleanly
   std::string bad_key = dir_s + "/bad_ed25519";
   run_shell_capture("ssh-keygen -q -t ed25519 -N '' -f '" + bad_key + "'", rc);

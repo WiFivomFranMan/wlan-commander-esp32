@@ -27,7 +27,7 @@ Battery: 2-pin 1.25 mm connector, TP4054 charger, about 290 mA charge current. C
 
 - The ST77922 needs x windows aligned to 4 pixels. The firmware rounds LVGL redraw areas and draws the calibration screens as one full-width image.
 - The panel does not support swapping X and Y, so the UI is portrait only.
-- Colour order is BGR. If red and blue look swapped, flip `rgb_order` in `wlc_ui.cpp`.
+- Colour order is BGR. If red and blue look swapped, flip `rgb_order` in `firmware/wlc_admin_console/src/boards/lcdwiki_es3c35p/board.cpp`.
 - The vendor init list sets pixel format register 0x3A to 0x01. The firmware keeps that value.
 
 ## Console firmware mapping (`-DWLC_BOARD_ES3C35P`)

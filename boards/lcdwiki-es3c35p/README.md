@@ -10,6 +10,6 @@ A 3.5 inch touch screen board with one serial port. Pins, wiring and open questi
 
 This needs `lvgl@9.5.0` and `LovyanGFX@1.2.36` in addition to the libraries of the [S3 console](../../firmware/wlc_admin_console/README.md#build).
 
-**Tested:** The author has not tried this board on hardware.
+**Tested:** By its author it was only built, "not tested on hardware" ([issue #2](https://github.com/WiFivomFranMan/wlan-commander-esp32/issues/2)).
 
-**Changed since:** the display, touch, sound and battery code was moved behind the common board interface, and a live view of the serial ports was added. In this form the firmware was only compiled for this board, not tried on it.
+**Changed since:** the display, touch, sound and battery code was moved behind the common board interface, and a live view of the serial ports was added. In this form the firmware was only compiled for this board, not tried on it. The live view of a serial port shows its last 400 lines to anybody at the screen, without signing in.

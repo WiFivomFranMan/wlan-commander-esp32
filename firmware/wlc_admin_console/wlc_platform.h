@@ -18,6 +18,9 @@
 #define WLC_FW_VERSION_PREFIX "2026.12.19"
 #define WLC_FW_VERSION WLC_FW_VERSION_PREFIX "+" WLC_FW_GIT
 
+// WLC_PRODUCT_NAME is how the app and other programs recognise a console: esp32-s3-console or
+// esp32-c5-console, also on boards with a screen. A board's own pins.h names its model, never the
+// product. Never change these two texts.
 #if defined(WLC_HOST_TEST)
   #define WLC_TARGET_HOST 1
   #define WLC_TARGET_S3 0

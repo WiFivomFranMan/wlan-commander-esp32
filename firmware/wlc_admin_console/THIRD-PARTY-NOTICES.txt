@@ -2426,12 +2426,14 @@ es3c28p and es3c35p):
   LovyanGFX 1.2.36 (es3c28p and es3c35p only)                      FreeBSD, with parts under MIT
                                                                    and BSD
 
-Two boards also contain start-up values of the display maker:
+Start-up values taken from other projects:
 
   waveshare-s3-3.5: from esp_lcd_st7796.c in github.com/waveshareteam/ESP32-S3-Touch-LCD-3.5,
     Copyright 2022-2023 Espressif Systems (Shanghai) CO LTD, Apache-2.0 (text above)
   es3c35p: from main/boards/lcdwiki-es3c35p in github.com/78/xiaozhi-esp32, Copyright 2025
     Shenzhen Xinzhi Future Technology Co., Ltd. and Project Contributors, MIT
+  all three boards, sound chip: from components/es8311 in github.com/espressif/esp-bsp,
+    Copyright 2015-2026 Espressif Systems (Shanghai) CO LTD, Apache-2.0 (text above)
 
 
 ==============================================================================
