@@ -75,13 +75,13 @@ part "Front cover" {
   sketch insert_l2_plan on insert_l2 { hole = circle(d: insert_d) }
   insert_hole_l2 = cut(insert_l2_plan, depth: 4.5 mm)
 
-  // Names of the ports and buttons.
+  // Names of the ports and buttons. They read upright with the DB9 ports on the left.
   sketch words_plan on outside.top {
-    port_1 = text("CONSOLE 1", height: 3.4 mm, font: bold, at: [-px, 56.5 mm], align: center)
-    port_2 = text("CONSOLE 2", height: 3.4 mm, font: bold, at: [px, 56.5 mm], align: center)
-    pwr = move(turn(text("PWR", height: 2.4 mm, font: bold, at: [0, 0], align: center), 90 deg), by: [33 mm, -26.2 mm])
-    rst = move(turn(text("RST", height: 2.4 mm, font: bold, at: [0, 0], align: center), 90 deg), by: [33 mm, -16.7 mm])
-    boot = move(turn(text("BOOT", height: 2.4 mm, font: bold, at: [0, 0], align: center), 90 deg), by: [33 mm, -6.6 mm])
+    port_1 = move(turn(text("CONSOLE 1", height: 2.8 mm, font: bold, at: [0, 0], align: center), -90 deg), by: [-px - 1.4 mm, 58.4 mm])
+    port_2 = move(turn(text("CONSOLE 2", height: 2.8 mm, font: bold, at: [0, 0], align: center), -90 deg), by: [px - 1.4 mm, 58.4 mm])
+    pwr = move(turn(text("PWR", height: 2.4 mm, font: bold, at: [0, 0], align: center), -90 deg), by: [30.6 mm, -26.2 mm])
+    rst = move(turn(text("RST", height: 2.4 mm, font: bold, at: [0, 0], align: center), -90 deg), by: [30.6 mm, -16.7 mm])
+    boot = move(turn(text("BOOT", height: 2.4 mm, font: bold, at: [0, 0], align: center), -90 deg), by: [30.6 mm, -6.6 mm])
   }
   words = cut(words_plan, depth: 0.6 mm)
 

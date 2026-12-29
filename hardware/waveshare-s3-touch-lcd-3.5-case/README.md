@@ -1,8 +1,8 @@
 # Handheld case for the Waveshare 3.5 inch S3 board, two serial ports
 
-A battery-powered case for a Waveshare ESP32-S3-Touch-LCD-3.5 and two MAX3232 modules: the touch screen on the front, USB-C at one end, two DB9 ports at the other. A magnet ring in the back is meant to hold it to a rack.
+A battery-powered case for a Waveshare ESP32-S3-Touch-LCD-3.5 and two MAX3232 modules: the touch screen on the front, USB-C at one end, two DB9 ports at the other. It is held sideways, with the DB9 ports on the left. A magnet ring in the back is meant to hold it to a rack.
 
-**Not printed yet.** This is the December 29, 2026 design (R2.1), checked on the computer model only.
+**Not printed yet.** This is the December 29, 2026 design (R2.2), checked on the computer model only.
 
 | Question | Answer |
 |---|---|
@@ -10,7 +10,9 @@ A battery-powered case for a Waveshare ESP32-S3-Touch-LCD-3.5 and two MAX3232 mo
 | Does the board fit? | Not tried with a real board. It fits in the computer model |
 | Status | Our design, not tested yet |
 
-![The closed case from four sides](images/case-closed.png)
+![The closed case held sideways, and from the USB-C end](images/case-closed.png)
+
+Held this way, CONSOLE 1 is the lower port and CONSOLE 2 the upper one. The BOOT, RST and PWR buttons are on the top edge.
 
 ## What it fits
 
