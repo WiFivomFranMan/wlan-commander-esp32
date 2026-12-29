@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <nvs_flash.h>
 #include <esp_system.h>
+#include <esp_heap_caps.h>
 
 #include "wlc_boot_button.h"
 #include "wlc_config.h"
@@ -76,6 +77,22 @@ bool ui_change_is_mine() {
   return g_cfg.has_pending_confirm() && !g_ui_token.empty() && g_cfg.pending_token() == g_ui_token;
 }
 #endif
+
+// Memory diagnostics: startup checkpoints are kept and repeated every 10 s,
+// because the USB serial port only appears after startup.
+std::string g_heap_boot_log;
+
+void heap_log(const char* where, bool keep) {
+  char buf[160];
+  snprintf(buf, sizeof(buf), "heap: %-10s internal free %u min %u largest %u | psram free %u\n", where,
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+  Serial.print(buf);
+  usb_cdc_log(buf);
+  if (keep) g_heap_boot_log += buf;
+}
 
 // Hands the touchscreen a read-only copy of state. No-op on boards without a screen.
 void update_ui(uint64_t now_ms) {
@@ -318,7 +335,13 @@ void poll_boot_button(uint64_t now_ms) {
 }  // namespace
 
 void setup() {
+#if WLC_HAS_UI
+  // Screen builds: ordinary allocations over 256 bytes go to PSRAM first, so
+  // internal RAM stays free for Bluetooth, USB and display DMA.
+  heap_caps_malloc_extmem_enable(256);
+#endif
   Serial.begin(115200);
+  heap_log("start", true);
   pinMode(WLC_BOOT_BTN_GPIO, INPUT_PULLUP);
 
   esp_err_t nvs_err = nvs_flash_init();
@@ -329,8 +352,10 @@ void setup() {
 
   g_log_store.init();
   g_cfg.load(monotonic_ms());
+  heap_log("config", true);
 
   init_hardware_uarts();
+  heap_log("uarts", true);
 
   g_rpc.set_side_effects({
       [](uint32_t ms) { find_me(ms); },
@@ -362,9 +387,12 @@ void setup() {
 #if WLC_TARGET_S3
   g_usb_s3.begin(g_cfg.active().usb_role, &g_mux, &g_rpc, handle_usb_ctl_line);
 #endif
+  heap_log("usb", true);
 
   g_wireless.begin(&g_cfg, &g_mux, &g_flight_log, &g_rpc, &g_rate_limiter);
+  heap_log("bluetooth", true);
   sync_ssh_and_wireless();
+  heap_log("network", true);
 
 #if WLC_HAS_UI
   ui_token_load();
@@ -383,12 +411,21 @@ void setup() {
       []() { g_pending_reboot_at_ms = monotonic_ms() + 800; },
 #endif
   });
+  heap_log("screen", true);
 
   Serial.println(g_rpc.format_status_line(monotonic_ms()).c_str());
 }
 
 void loop() {
   uint64_t now_ms = monotonic_ms();
+
+  static uint64_t last_heap_ms = 0;
+  if (now_ms - last_heap_ms >= 10000) {
+    last_heap_ms = now_ms;
+    usb_cdc_log("heap: --- startup ---\n");
+    usb_cdc_log(g_heap_boot_log.c_str());
+    heap_log("now", false);
+  }
 
   poll_boot_button(now_ms);
   g_mux.poll_all();
