@@ -6,7 +6,9 @@
 
 #include "wlc_wireless.h"
 #include "wlc_ble_frag.h"
+#include "wlc_ui.h"
 #include "wlc_usb_s3.h"
+#include "src/boards/wlc_board.h"
 
 #if !WLC_TARGET_HOST
 
@@ -479,15 +481,16 @@ void ble_notify_ctl_json(const JsonValue& j) {
 
 class WlcBleServerCbs : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo) override {
+#if WLC_SCREEN_DEBUG
     {
       char msg[128];
-      snprintf(msg, sizeof(msg), "ble: connect from %s, free heap internal %u largest %u\n",
-               connInfo.getAddress().toString().c_str(),
+      snprintf(msg, sizeof(msg), "ble: connect, free heap internal %u largest %u\n",
                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
       Serial.print(msg);
       usb_cdc_log(msg);
     }
+#endif
     g_wl.ble_conn_handle = connInfo.getConnHandle();
     g_wl.ble_connected = true;
     g_wl.ble_ctl_rx.reset();
@@ -503,6 +506,7 @@ class WlcBleServerCbs : public NimBLEServerCallbacks {
     }
   }
   void onDisconnect(NimBLEServer*, NimBLEConnInfo&, int reason) override {
+#if WLC_SCREEN_DEBUG
     {
       // reason is a NimBLE host code: 0x200 + HCI reason. 0x213 = the phone
       // closed it, 0x216 = this board closed it, 0x208 = link timeout,
@@ -513,6 +517,9 @@ class WlcBleServerCbs : public NimBLEServerCallbacks {
       Serial.print(msg);
       usb_cdc_log(msg);
     }
+#else
+    (void)reason;
+#endif
     g_wl.ble_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     g_wl.ble_connected = false;
     g_wl.ble_ctl_rx.reset();
@@ -1020,7 +1027,7 @@ void WirelessSubsystem::init_ble() {
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(kWlcBleServiceUuid);
   // The 128-bit service UUID uses 18 of the 31 advertising bytes, so a hostname such as
-  // "wlc-console-cc380c" does not fit beside it; set in the advertisement it was dropped
+  // "wlc-console-001122" does not fit beside it; set in the advertisement it was dropped
   // and every board scanned as nameless. Carry the name in the scan response instead.
   NimBLEAdvertisementData scan_rsp;
   scan_rsp.setName(name);
@@ -1195,32 +1202,32 @@ void WirelessSubsystem::update_led(uint64_t now_ms) {
 
   if (now_ms < identify_until_ms_) {
     bool on = ((now_ms / 150) % 2) == 0;
-    neopixelWrite(WLC_RGB_LED_GPIO, on ? 96 : 0, 0, on ? 96 : 0);  // Bright magenta blink
+    board::status_light(on ? 96 : 0, 0, on ? 96 : 0);  // Bright magenta blink
     return;
   }
   if (cfg_ && cfg_->active().stealth_led) {
-    neopixelWrite(WLC_RGB_LED_GPIO, 0, 0, 0);
+    board::status_light(0, 0, 0);
     return;
   }
   if (cfg_ && cfg_->has_pending_confirm()) {
     bool on = ((now_ms / 400) % 2) == 0;
-    neopixelWrite(WLC_RGB_LED_GPIO, on ? 40 : 4, on ? 32 : 4, 0);
+    board::status_light(on ? 40 : 4, on ? 32 : 4, 0);
     return;
   }
   if (!cfg_ || !cfg_->is_provisioned()) {
     bool on = ((now_ms / 700) % 2) == 0;
-    neopixelWrite(WLC_RGB_LED_GPIO, on ? 24 : 4, on ? 12 : 2, 0);  // Amber unprovisioned
+    board::status_light(on ? 24 : 4, on ? 12 : 2, 0);  // Amber unprovisioned
     return;
   }
   const std::string& mode = cfg_->active().deployment_mode;
   if (mode == "usb_ble") {
-    neopixelWrite(WLC_RGB_LED_GPIO, 0, 20, 28);  // Cyan (WIPS-safe)
+    board::status_light(0, 20, 28);  // Cyan (WIPS-safe)
   } else if (mode == "mesh") {
-    neopixelWrite(WLC_RGB_LED_GPIO, 0, 8, 36);   // Blue
+    board::status_light(0, 8, 36);   // Blue
   } else if (has_ip_interface()) {
-    neopixelWrite(WLC_RGB_LED_GPIO, 0, 28, 8);   // Green connected
+    board::status_light(0, 28, 8);   // Green connected
   } else {
-    neopixelWrite(WLC_RGB_LED_GPIO, 20, 20, 0);  // Yellow connecting
+    board::status_light(20, 20, 0);  // Yellow connecting
   }
 }
 

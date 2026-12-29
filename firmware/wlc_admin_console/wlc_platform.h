@@ -33,39 +33,7 @@
   #define WLC_TARGET_S3 1
   #define WLC_TARGET_C5 0
   #define WLC_PRODUCT_NAME "esp32-s3-console"
-  #define WLC_MODEL_NAME "WLAN Commander ESP32-S3 Console (N16R8)"
-  #define WLC_BOOT_BTN_GPIO 0
-  #if defined(WLC_BOARD_ES3C35P)
-    // LCDWiki ES3C35P 3.5" touch board. See docs/es3c35p-hardware.md.
-    // Only GPIO 45/46 are free. One serial port: RX on 46 and TX on 45, so
-    // the MAX3232 output never drives strapping pin 45 at power-up.
-    #define WLC_RGB_LED_GPIO 40
-    #define WLC_UART1_DEFAULT_TX 45
-    #define WLC_UART1_DEFAULT_RX 46
-    #define WLC_UART1_DEFAULT_RTS -1
-    #define WLC_UART1_DEFAULT_CTS -1
-    #define WLC_UART2_DEFAULT_TX -1
-    #define WLC_UART2_DEFAULT_RX -1
-  #elif defined(WLC_BOARD_ES3C28P)
-    // Hosyond/LCDWiki ES3C28P 2.8" touch board. See docs/es3c28p-hardware.md.
-    // GPIO 15-18 are touch I2C/INT/RST and GPIO 48 is SD data, so the
-    // DevKitC pin map cannot be used. Serial ports use the expansion header.
-    #define WLC_RGB_LED_GPIO 42
-    #define WLC_UART1_DEFAULT_TX 14
-    #define WLC_UART1_DEFAULT_RX 21
-    #define WLC_UART1_DEFAULT_RTS -1
-    #define WLC_UART1_DEFAULT_CTS -1
-    #define WLC_UART2_DEFAULT_TX 2
-    #define WLC_UART2_DEFAULT_RX 3
-  #else
-    #define WLC_RGB_LED_GPIO 48
-    #define WLC_UART1_DEFAULT_TX 17
-    #define WLC_UART1_DEFAULT_RX 18
-    #define WLC_UART1_DEFAULT_RTS 15
-    #define WLC_UART1_DEFAULT_CTS 16
-    #define WLC_UART2_DEFAULT_TX 15
-    #define WLC_UART2_DEFAULT_RX 16
-  #endif
+  #include "src/boards/wlc_board_pins.h"  // model name, pins and USB role of the board
 #elif defined(CONFIG_IDF_TARGET_ESP32C5)
   #define WLC_TARGET_HOST 0
   #define WLC_TARGET_S3 0
@@ -84,15 +52,10 @@
   #error "Unsupported target: define WLC_HOST_TEST or build for ESP32-S3 / ESP32-C5"
 #endif
 
-// Factory-default USB role. Boards whose only USB-C port is the chip's native
-// USB must default to a device role, or the port turns into a USB host at
-// boot and the computer sees no serial port or network adapter.
+// Factory-default USB role. Boards whose only USB-C port is the chip's own USB set a device role in
+// their pins.h: as a USB host the port would show the computer nothing.
 #ifndef WLC_DEFAULT_USB_ROLE
-  #if defined(WLC_BOARD_ES3C28P) || defined(WLC_BOARD_ES3C35P)
-    #define WLC_DEFAULT_USB_ROLE "device_composite"
-  #else
-    #define WLC_DEFAULT_USB_ROLE "otg_host_vcp"
-  #endif
+  #define WLC_DEFAULT_USB_ROLE "otg_host_vcp"
 #endif
 
 namespace wlc {

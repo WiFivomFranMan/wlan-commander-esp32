@@ -3,9 +3,9 @@
  * Copyright (c) 2026 Kevin Franzen / WLAN Geeks LLC
  * SPDX-License-Identifier: MIT
  *
- * Touchscreen UI layer for the ES3C28P 2.8" and ES3C35P 3.5" boards (build
- * with -DWLC_BOARD_ES3C28P=1 or -DWLC_BOARD_ES3C35P=1). On every other target these calls compile to
- * nothing, so the main firmware does not need #if guards around them.
+ * Touchscreen UI for boards whose pins.h sets WLC_HAS_SCREEN; it reaches the hardware only through
+ * board::Driver. On every other target these calls compile to nothing, so the main firmware does not
+ * need #if guards around them.
  *
  * Safety rules (docs/es3c28p-ui-decisions.md): the screen shows status and
  * public pairing data only. It never shows or changes keys, passwords,
@@ -21,10 +21,16 @@
 
 #include "wlc_platform.h"
 
-#if (defined(WLC_BOARD_ES3C28P) || defined(WLC_BOARD_ES3C35P)) && WLC_TARGET_S3
+#if WLC_TARGET_S3 && WLC_HAS_SCREEN
   #define WLC_HAS_UI 1
 #else
   #define WLC_HAS_UI 0
+#endif
+
+// Development only: answers WLCSHOT (the picture), WLCTAP and WLCDRAG on the USB serial port and
+// repeats the start-up log there. Anyone with a cable could read the screen: never in a release.
+#ifndef WLC_SCREEN_DEBUG
+  #define WLC_SCREEN_DEBUG 0
 #endif
 
 namespace wlc {
@@ -90,15 +96,19 @@ struct Actions {
 void begin(const Actions& actions);  // display, touch, LVGL, screens
 void update(const Snapshot& snap);   // call about once per second
 void poll();                         // call every loop() pass
-void find_tone();                    // play the find-me beeps (non-blocking)
-void find_tone_stop();               // cut the beeps short
+void find_me(uint32_t ms);           // flash the screen and beep; 0 stops both
+void notice(const char* text);       // a short message for the person at the board
+void wipe_warning();                 // call while BOOT is held long enough to become a wipe
+bool debug_line(const std::string& line, const std::function<void(const std::string&)>& reply);
 bool consume_boot_press();           // true if the screen was waiting for BOOT
 #else
 inline void begin(const Actions&) {}
 inline void update(const Snapshot&) {}
 inline void poll() {}
-inline void find_tone() {}
-inline void find_tone_stop() {}
+inline void find_me(uint32_t) {}
+inline void notice(const char*) {}
+inline void wipe_warning() {}
+inline bool debug_line(const std::string&, const std::function<void(const std::string&)>&) { return false; }
 inline bool consume_boot_press() { return false; }
 #endif
 

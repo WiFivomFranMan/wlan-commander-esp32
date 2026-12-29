@@ -36,6 +36,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
   "$FW_DIR/wlc_serial_mux.cpp" \
   "$FW_DIR/wlc_ctl_rpc.cpp" \
   "$FW_DIR/wlc_ssh_server.cpp" \
+  "$FW_DIR/wlc_term.cpp" \
   "$SCRIPT_DIR/test_main.cpp" \
   ${LINK_LIBS[@]+"${LINK_LIBS[@]}"} -lsodium -lcrypto \
   -pthread \

@@ -2,18 +2,20 @@
  * WLAN Commander Admin & Console Sensor Firmware
  * Copyright (c) 2026 Kevin Franzen / WLAN Geeks LLC
  * SPDX-License-Identifier: MIT
+ *
+ * Written by slientnight (github.com/slientnight/wlan-commander-esp32, MIT) for the LCDwiki
+ * boards; then moved onto board::Driver, with a landscape layout and a live view of the ports.
  */
 
 #include "wlc_ui.h"
+#include "src/boards/wlc_board.h"
+#include "wlc_ui_live.h"
 #include "wlc_usb_s3.h"
 
 #if WLC_HAS_UI
 
 #include <Arduino.h>
-#include <LovyanGFX.hpp>
 #include <Preferences.h>
-#include <Wire.h>
-#include <driver/i2s_std.h>
 #include <lvgl.h>
 
 #include <algorithm>
@@ -25,7 +27,6 @@
 #include <string>
 #include <vector>
 
-// Board pins: docs/es3c28p-hardware.md and docs/es3c35p-hardware.md.
 namespace {
 
 
@@ -45,313 +46,32 @@ void ui_log(bool keep, const char* fmt, ...) {
   if (keep) g_boot_summary += buf;
 }
 
-#if defined(WLC_BOARD_ES3C35P)
-// ---------------------------------------------------------------------------
-// LCDWiki / Hosyond ES3C35P 3.5" board. Pins and the ST77922 init sequence
-// come from Xiaozhi's open board file (main/boards/lcdwiki-es3c35p, MIT).
-// Display: ST77922 over QSPI. Touch is built into the ST77922 (I2C 0x55,
-// 16-bit registers). Audio: ES8311 + FM8002E like the 2.8" board.
-// ---------------------------------------------------------------------------
-constexpr int kScreenW = 320;
-constexpr int kScreenH = 480;
-constexpr int kBatteryAdcGpio = 8;
-constexpr int kI2cSda = 38, kI2cScl = 39, kTouchRst = 48, kTouchInt = 47;
-constexpr gpio_num_t kI2sMclk = GPIO_NUM_17, kI2sBclk = GPIO_NUM_18, kI2sWs = GPIO_NUM_21, kI2sDout = GPIO_NUM_15;
-constexpr bool kNeedsX4Align = true;  // ST77922 needs 4-pixel aligned x windows
-constexpr int kTouchAddr = 0x55;
+wlc::board::Driver* g_board = nullptr;
+int g_w = 0, g_h = 0;  // the screen in pixels
+bool landscape() { return g_w > g_h; }
+uint8_t g_backlight = 0;
+bool g_upside_down = false;
 
-// Same Sitronix QSPI protocol as the ST77916 (0x02 command frames, 0x32 color
-// frames), with the ST77922 vendor init list.
-struct Panel_ST77922 : public lgfx::Panel_ST77916 {
-  Panel_ST77922() {
-    _cfg.panel_width = _cfg.memory_width = 320;
-    _cfg.panel_height = _cfg.memory_height = 480;
-  }
-  bool init(bool use_reset) override {
-    if (!lgfx::Panel_Device::init(use_reset)) return false;
-    static constexpr uint8_t D = CMD_INIT_DELAY;
-    static const uint8_t list[] = {
-        0x01, 0 + D, 120,  // software reset (no reset pin on this board)
-        0xF1, 1, 0x00,
-        0x60, 3, 0x00, 0x00, 0x00,
-        0x65, 1, 0x80,
-        0x79, 1, 0x06,
-        0x7B, 3, 0x00, 0x08, 0x08,
-        0x80, 11, 0x55, 0x62, 0x2F, 0x17, 0xF0, 0x52, 0x70, 0xD2, 0x52, 0x62, 0xEA,
-        0x81, 4, 0x26, 0x52, 0x72, 0x27,
-        0x84, 2, 0x92, 0x25,
-        0x87, 6, 0x10, 0x10, 0x58, 0x00, 0x02, 0x3A,
-        0x88, 15, 0x00, 0x00, 0x2C, 0x10, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x06,
-        0x89, 3, 0x00, 0x00, 0x00,
-        0x8A, 11, 0x13, 0x00, 0x2C, 0x00, 0x00, 0x2C, 0x10, 0x10, 0x00, 0x3E, 0x19,
-        0x8B, 9, 0x15, 0xB1, 0xB1, 0x44, 0x96, 0x2C, 0x10, 0x97, 0x8E,
-        0x8C, 13, 0x1D, 0xB1, 0xB1, 0x44, 0x96, 0x2C, 0x10, 0x50, 0x0F, 0x01, 0xC5, 0x12, 0x09,
-        0x8D, 1, 0x0C,
-        0x8E, 6, 0x33, 0x01, 0x0C, 0x13, 0x01, 0x01,
-        0xB3, 2, 0x00, 0x30,
-        0xF1, 1, 0x00,
-        0x71, 1, 0xD0,
-        0x66, 2, 0x02, 0x3F,
-        0xBE, 3, 0x26, 0x00, 0x9D,
-        0x70, 12, 0x01, 0xA0, 0x11, 0x40, 0xE0, 0x00, 0x11, 0x69, 0x11, 0x00, 0x00, 0x1A,
-        0x90, 9, 0x04, 0x04, 0x55, 0x74, 0x00, 0x40, 0x43, 0x27, 0x27,
-        0x91, 9, 0x04, 0x04, 0x55, 0x75, 0x00, 0x40, 0x42, 0x27, 0x27,
-        0x92, 10, 0x04, 0x44, 0x55, 0xC0, 0x06, 0x00, 0x07, 0x05, 0x90, 0x27,
-        0x93, 10, 0x04, 0x43, 0x11, 0x00, 0x00, 0x00, 0x00, 0x05, 0x90, 0x27,
-        0x94, 6, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x95, 5, 0x96, 0x16, 0x00, 0x00, 0xFF,
-        0x96, 12, 0x44, 0x53, 0x03, 0x12, 0x23, 0x24, 0x06, 0x05, 0x94, 0x27, 0x00, 0x44,
-        0x97, 12, 0x44, 0x53, 0x47, 0x56, 0x20, 0x20, 0x02, 0x01, 0x94, 0x27, 0x00, 0x44,
-        0xBA, 5, 0x55, 0x94, 0x2D, 0x94, 0x27,
-        0x9A, 7, 0x40, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
-        0x9B, 7, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00,
-        0x9C, 13, 0x5C, 0x12, 0x00, 0x00, 0x10, 0x12, 0x00, 0x00, 0x10, 0x02, 0x00, 0x00, 0x00,
-        0x9D, 8, 0x8A, 0x51, 0x00, 0x00, 0x00, 0x80, 0x1E, 0x01,
-        0x9E, 7, 0x51, 0x00, 0x00, 0x00, 0x80, 0x1E, 0x01,
-        0xB4, 12, 0x1D, 0x1C, 0x1E, 0x0B, 0x14, 0x02, 0x13, 0x09, 0x1E, 0x00, 0x1E, 0x10,
-        0xB5, 12, 0x1D, 0x1C, 0x1E, 0x0A, 0x15, 0x03, 0x11, 0x08, 0x1E, 0x01, 0x1E, 0x12,
-        0xB6, 7, 0x77, 0x77, 0x00, 0x0A, 0xFF, 0x0A, 0xFF,
-        0x86, 14, 0xCD, 0x04, 0xB1, 0x02, 0x58, 0x12, 0x58, 0x0C, 0x13, 0x01, 0xA5, 0x00, 0xA5, 0xA5,
-        0xB7, 16, 0x07, 0x0A, 0x0E, 0x06, 0x05, 0x03, 0x2B, 0x03, 0x03, 0x42, 0x07, 0x10, 0x10, 0x2E, 0x3F, 0x0D,
-        0xB8, 16, 0x07, 0x0A, 0x0D, 0x05, 0x05, 0x02, 0x2B, 0x02, 0x03, 0x42, 0x06, 0x10, 0x0F, 0x2E, 0x3F, 0x0D,
-        0xB9, 2, 0x23, 0x23,
-        0xBF, 6, 0x10, 0x14, 0x14, 0x0B, 0x0B, 0x0B,
-        0xF2, 1, 0x00,
-        0x73, 5, 0x04, 0xDA, 0x12, 0x54, 0x47,
-        0x77, 5, 0x6B, 0x5B, 0xFD, 0xC3, 0xC5,
-        0x7A, 2, 0x15, 0x27,
-        0x7B, 2, 0x04, 0x57,
-        0x7E, 2, 0x01, 0x0E,
-        0xBF, 1, 0x36,
-        0xE3, 2, 0x40, 0x40,
-        0xF0, 1, 0x00,
-        0xD0, 1, 0x00,
-        0x2A, 4, 0x00, 0x00, 0x01, 0x3F,
-        0x2B, 4, 0x00, 0x00, 0x01, 0xDF,
-        0x11, 0 + D, 120,
-        0x29, 0,
-        0x3A, 1, 0x01,  // pixel format as used by the vendor init (Xiaozhi)
-        0x35, 1 + D, 0x01, 20,
-        0xFF, 0xFF,
-    };
-    command_list(list);
-    update_madctl();
-    _write_depth = _read_depth = lgfx::rgb565_2Byte;
-    _write_bits = _read_bits = 16;
-    _invert = _cfg.invert;
-    return true;
-  }
-  // Keep the vendor pixel-format value instead of the ST77916 default.
-  lgfx::color_depth_t setColorDepth(lgfx::color_depth_t depth) override {
-    _write_depth = _read_depth = lgfx::rgb565_2Byte;
-    _write_bits = _read_bits = 16;
-    (void)depth;
-    return _write_depth;
-  }
-};
-
-class Display : public lgfx::LGFX_Device {
-  Panel_ST77922 panel_;
-  lgfx::Bus_SPI bus_;
-  lgfx::Light_PWM light_;
-
- public:
-  Display() {
-    {
-      auto cfg = bus_.config();
-      cfg.spi_host = SPI2_HOST;
-      cfg.spi_mode = 0;
-      cfg.freq_write = 40000000;
-      cfg.freq_read = 16000000;
-      cfg.spi_3wire = true;
-      cfg.use_lock = true;
-      cfg.dma_channel = SPI_DMA_CH_AUTO;
-      cfg.pin_sclk = 12;
-      cfg.pin_io0 = 11;
-      cfg.pin_io1 = 13;
-      cfg.pin_io2 = 14;
-      cfg.pin_io3 = 9;
-      bus_.config(cfg);
-      panel_.setBus(&bus_);
-    }
-    {
-      auto cfg = panel_.config();
-      cfg.pin_cs = 10;
-      cfg.pin_rst = -1;  // shared with chip EN
-      cfg.pin_busy = -1;
-      cfg.panel_width = cfg.memory_width = kScreenW;
-      cfg.panel_height = cfg.memory_height = kScreenH;
-      cfg.offset_x = 0;
-      cfg.offset_y = 0;
-      cfg.dummy_read_pixel = 8;
-      cfg.dummy_read_bits = 1;
-      cfg.readable = false;
-      cfg.invert = false;     // Xiaozhi: DISPLAY_INVERT_COLOR false
-      cfg.rgb_order = false;  // Xiaozhi: BGR panel. Flip if red and blue swap.
-      cfg.dlen_16bit = false;
-      cfg.bus_shared = false;
-      panel_.config(cfg);
-    }
-    {
-      auto cfg = light_.config();
-      cfg.pin_bl = 41;
-      cfg.invert = false;
-      cfg.freq = 44100;
-      cfg.pwm_channel = 7;
-      light_.config(cfg);
-      panel_.setLight(&light_);
-    }
-    setPanel(&panel_);
-  }
-};
-
-Display g_lcd;
-bool g_touch_ok = false;
-uint8_t g_touch_points = 1;
-
-bool touch_read_reg(uint16_t reg, uint8_t* data, size_t len) {
-  const uint8_t w[2] = {(uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF)};
-  return lgfx::i2c::transactionWriteRead(0, kTouchAddr, w, 2, data, len, 400000).has_value();
+void set_backlight(uint8_t level) {
+  g_backlight = level;
+  g_board->backlight(level);
 }
 
-void board_touch_init() {
-  lgfx::i2c::init(0, kI2cSda, kI2cScl);
-  pinMode(kTouchRst, OUTPUT);
-  digitalWrite(kTouchRst, LOW);
-  delay(10);
-  digitalWrite(kTouchRst, HIGH);
-  delay(100);
-  uint8_t pts = 0;
-  if (touch_read_reg(0x0009, &pts, 1)) {
-    g_touch_ok = true;
-    if (pts >= 1 && pts <= 5) g_touch_points = pts;
-  }
-}
-
-bool touch_present() { return g_touch_ok; }
-
-bool touch_raw(int32_t& x, int32_t& y) {
-  if (!g_touch_ok) return false;
-  uint8_t info = 0;
-  if (!touch_read_reg(0x0010, &info, 1) || !(info & 0x08)) return false;
-  uint8_t buf[7 * 5];
-  // The controller wants all points read at once to clear its buffer.
-  if (!touch_read_reg(0x0014, buf, 7 * g_touch_points)) return false;
-  for (int i = 0; i < g_touch_points; i++) {
-    if (buf[i * 7] & 0x80) {
-      x = ((buf[i * 7] & 0x3F) << 8) | buf[i * 7 + 1];
-      y = ((buf[i * 7 + 2] & 0x3F) << 8) | buf[i * 7 + 3];
-      return true;
-    }
-  }
-  return false;
-}
-
-#else
-// ---------------------------------------------------------------------------
-// LCDWiki / Hosyond ES3C28P 2.8" board (docs/es3c28p-hardware.md).
-// ---------------------------------------------------------------------------
-constexpr int kScreenW = 240;
-constexpr int kScreenH = 320;
-constexpr int kBatteryAdcGpio = 9;  // battery voltage input
-constexpr int kI2cSda = 16, kI2cScl = 15, kTouchRst = 18, kTouchInt = 17;
-constexpr gpio_num_t kI2sMclk = GPIO_NUM_4, kI2sBclk = GPIO_NUM_5, kI2sWs = GPIO_NUM_7, kI2sDout = GPIO_NUM_8;
-constexpr bool kNeedsX4Align = false;
-
-class Display : public lgfx::LGFX_Device {
-  lgfx::Panel_ILI9341 panel_;
-  lgfx::Bus_SPI bus_;
-  lgfx::Light_PWM light_;
-  lgfx::Touch_FT5x06 touch_;  // FT6336G is register compatible
-
- public:
-  Display() {
-    {
-      auto cfg = bus_.config();
-      cfg.spi_host = SPI3_HOST;
-      cfg.spi_mode = 0;
-      cfg.freq_write = 40000000;
-      cfg.freq_read = 16000000;
-      cfg.spi_3wire = false;
-      cfg.use_lock = true;
-      cfg.dma_channel = SPI_DMA_CH_AUTO;
-      cfg.pin_sclk = 12;
-      cfg.pin_mosi = 11;
-      cfg.pin_miso = 13;
-      cfg.pin_dc = 46;
-      bus_.config(cfg);
-      panel_.setBus(&bus_);
-    }
-    {
-      auto cfg = panel_.config();
-      cfg.pin_cs = 10;
-      cfg.pin_rst = -1;  // shared with chip EN
-      cfg.pin_busy = -1;
-      cfg.panel_width = kScreenW;
-      cfg.panel_height = kScreenH;
-      cfg.offset_x = 0;
-      cfg.offset_y = 0;
-      cfg.readable = false;
-      cfg.invert = true;  // [unverified] IPS ILI9341 panels usually need this
-      cfg.rgb_order = false;
-      cfg.dlen_16bit = false;
-      cfg.bus_shared = false;
-      panel_.config(cfg);
-    }
-    {
-      auto cfg = light_.config();
-      cfg.pin_bl = 45;
-      cfg.invert = false;
-      cfg.freq = 44100;
-      cfg.pwm_channel = 7;
-      light_.config(cfg);
-      panel_.setLight(&light_);
-    }
-    {
-      auto cfg = touch_.config();
-      cfg.x_min = 0;
-      cfg.x_max = kScreenW - 1;
-      cfg.y_min = 0;
-      cfg.y_max = kScreenH - 1;
-      cfg.pin_int = 17;
-      cfg.pin_rst = 18;
-      cfg.bus_shared = false;
-      cfg.offset_rotation = 0;
-      cfg.i2c_port = 0;
-      cfg.i2c_addr = 0x38;
-      cfg.pin_sda = 16;
-      cfg.pin_scl = 15;
-      cfg.freq = 400000;
-      touch_.config(cfg);
-      panel_.setTouch(&touch_);
-    }
-    setPanel(&panel_);
-  }
-};
-
-Display g_lcd;
-
-void board_touch_init() {}
-bool touch_present() { return g_lcd.touch() != nullptr; }
-bool touch_raw(int32_t& x, int32_t& y) { return g_lcd.getTouchRaw(&x, &y); }
-
-#endif  // board
-
-// Full-screen canvas for the calibration screens, pushed in one aligned block
-// (needed on the ST77922, harmless on the ILI9341).
-LGFX_Sprite g_cv(&g_lcd);
-
-void x4_rounder_cb(lv_event_t* e) {
+// Some panels only accept redraw areas on a grid.
+void align_cb(lv_event_t* e) {
   lv_area_t* a = static_cast<lv_area_t*>(lv_event_get_param(e));
-  a->x1 = (a->x1 >> 2) << 2;
-  a->x2 = ((a->x2 >> 2) << 2) + 3;
+  const int32_t n = g_board->screen().x_align;
+  a->x1 = a->x1 / n * n;
+  a->x2 = a->x2 / n * n + n - 1;
 }
 lv_display_t* g_disp = nullptr;
 lv_obj_t* g_tabs = nullptr;
 
-constexpr size_t kBufLines = 30;  // two internal DMA buffers of 30 lines
-alignas(4) uint8_t* g_buf1 = nullptr;
-alignas(4) uint8_t* g_buf2 = nullptr;
+constexpr size_t kBufLines = 20;  // in internal RAM, which is scarce: Bluetooth and USB need it
+alignas(4) uint8_t* g_buf = nullptr;  // one is enough, because Driver::draw() waits
+#if WLC_SCREEN_DEBUG
+uint16_t* g_shadow = nullptr;  // a copy of the picture, for the dump over USB
+#endif
 
 // High-contrast palette. Pure black background and bright text read best on
 // this IPS panel indoors and in a dim rack room.
@@ -399,6 +119,7 @@ ScreenState g_screen = ScreenState::On;
 uint32_t g_last_activity_ms = 0;
 bool g_swallow_touch = false;  // first touch on a dim or dark screen only wakes it
 bool g_qr_open = false;
+bool g_side_dark = false;  // switched off with the side button
 bool g_boot_waiting = false;
 bool g_ports_hint_seen = false;  // hide the Ports hint after the first edit
 bool g_low_warned = false;
@@ -408,18 +129,19 @@ lv_indev_t* g_indev = nullptr;
 void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_map) {
   const int32_t w = area->x2 - area->x1 + 1;
   const int32_t h = area->y2 - area->y1 + 1;
-  g_lcd.startWrite();
-  g_lcd.setAddrWindow(area->x1, area->y1, w, h);
-  // LVGL 9 RGB565 is native 16-bit on this CPU, so use rgb565_t (not swap565_t).
-  g_lcd.writePixels(reinterpret_cast<lgfx::rgb565_t*>(px_map), w * h);
-  g_lcd.endWrite();
+#if WLC_SCREEN_DEBUG
+  if (g_shadow) {
+    for (int32_t y = 0; y < h; y++) memcpy(g_shadow + (area->y1 + y) * g_w + area->x1, px_map + y * w * 2, w * 2);
+  }
+#endif
+  g_board->draw(area->x1, area->y1, w, h, reinterpret_cast<uint16_t*>(px_map));
   lv_display_flush_ready(disp);
 }
 
 void set_screen(ScreenState st) {
   if (st == g_screen) return;
   g_screen = st;
-  g_lcd.setBrightness(st == ScreenState::On ? bright_on() : st == ScreenState::Dim ? kBrightDim : 0);
+  set_backlight(st == ScreenState::On ? bright_on() : st == ScreenState::Dim ? kBrightDim : 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -468,25 +190,65 @@ void cal_map(int32_t rx, int32_t ry, int32_t& x, int32_t& y) {
     x = (int32_t)lroundf(g_cal.a * rx + g_cal.b * ry + g_cal.c);
     y = (int32_t)lroundf(g_cal.d * rx + g_cal.e * ry + g_cal.f);
   }
-  x = std::max<int32_t>(0, std::min<int32_t>(kScreenW - 1, x));
-  y = std::max<int32_t>(0, std::min<int32_t>(kScreenH - 1, y));
+  x = std::max<int32_t>(0, std::min<int32_t>(g_w - 1, x));
+  y = std::max<int32_t>(0, std::min<int32_t>(g_h - 1, y));
+}
+
+// The calibration page: LVGL objects on the top layer, drawn at once with lv_refr_now().
+lv_obj_t* g_cal_page = nullptr;
+lv_obj_t* g_cal_title = nullptr;
+lv_obj_t* g_cal_msg = nullptr;
+lv_obj_t* g_cal_mark = nullptr;
+
+void cal_page_text(const char* title, const std::string& msg) {
+  lv_label_set_text(g_cal_title, title);
+  lv_obj_align(g_cal_title, LV_ALIGN_CENTER, 0, -30);
+  lv_label_set_text(g_cal_msg, msg.c_str());
+  lv_obj_align(g_cal_msg, LV_ALIGN_CENTER, 0, 16);
+}
+
+void cal_page_open() {
+  auto plain = [](lv_obj_t* parent) {
+    lv_obj_t* o = lv_obj_create(parent);
+    lv_obj_set_style_radius(o, 0, 0);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_pad_all(o, 0, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+  };
+  g_cal_page = plain(lv_layer_top());
+  lv_obj_set_size(g_cal_page, g_w, g_h);
+  lv_obj_set_style_bg_color(g_cal_page, kBg, 0);
+  g_cal_title = lv_label_create(g_cal_page);
+  lv_obj_set_style_text_font(g_cal_title, &lv_font_montserrat_28, 0);
+  lv_obj_set_style_text_color(g_cal_title, kText, 0);
+  g_cal_msg = lv_label_create(g_cal_page);
+  lv_obj_set_style_text_font(g_cal_msg, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(g_cal_msg, kText, 0);
+  lv_obj_set_style_text_align(g_cal_msg, LV_TEXT_ALIGN_CENTER, 0);
+  g_cal_mark = plain(g_cal_page);  // a cross, 29 pixels wide
+  lv_obj_set_size(g_cal_mark, 29, 29);
+  lv_obj_set_style_bg_opa(g_cal_mark, LV_OPA_TRANSP, 0);
+  for (int i = 0; i < 2; i++) {
+    lv_obj_t* bar = plain(g_cal_mark);
+    lv_obj_set_size(bar, i ? 3 : 29, i ? 29 : 3);
+    lv_obj_center(bar);
+    lv_obj_set_style_bg_color(bar, kWarn, 0);
+  }
+}
+
+void cal_page_close() {
+  lv_obj_delete(g_cal_page);
+  g_cal_page = nullptr;
 }
 
 void cal_draw_target(int x, int y, int step, int total, const char* msg) {
-  g_cv.fillScreen(TFT_BLACK);
-  g_cv.setTextColor(TFT_WHITE, TFT_BLACK);
-  g_cv.setTextDatum(textdatum_t::middle_center);
-  g_cv.setTextSize(2);
-  g_cv.drawString("Touch setup", kScreenW / 2, kScreenH / 2 - 30);
-  g_cv.setTextSize(1);
-  g_cv.drawString(msg, kScreenW / 2, kScreenH / 2);
-  char buf[24];
-  snprintf(buf, sizeof(buf), "Point %d of %d", step, total);
-  g_cv.drawString(buf, kScreenW / 2, kScreenH / 2 + 20);
-  g_cv.drawFastHLine(x - 14, y, 29, TFT_YELLOW);
-  g_cv.drawFastVLine(x, y - 14, 29, TFT_YELLOW);
-  g_cv.drawCircle(x, y, 8, TFT_YELLOW);
-  g_cv.pushSprite(0, 0);
+  char buf[96];
+  snprintf(buf, sizeof(buf), "%s\nPoint %d of %d", msg, step, total);
+  cal_page_text("Touch setup", buf);
+  for (int i = 0; i < 2; i++) lv_obj_set_style_bg_color(lv_obj_get_child(g_cal_mark, i), kWarn, 0);
+  lv_obj_set_pos(g_cal_mark, x - 14, y - 14);
+  lv_refr_now(g_disp);
 }
 
 // Waits for one deliberate tap and returns its averaged raw position.
@@ -500,7 +262,7 @@ int cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
   // 1. Finger must be off the glass for 200 ms (ends any earlier press).
   uint32_t clear_since = millis();
   while (millis() - clear_since < 200) {
-    if (touch_raw(x, y)) clear_since = millis();
+    if (g_board->touch(x, y)) clear_since = millis();
     if (millis() - t0 > timeout_ms) return 0;
     delay(10);
   }
@@ -508,7 +270,7 @@ int cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
   // 2. Wait for a steady press: 3 readings in a row.
   int hits = 0;
   while (hits < 3) {
-    hits = touch_raw(x, y) ? hits + 1 : 0;
+    hits = g_board->touch(x, y) ? hits + 1 : 0;
     if (millis() - t0 > timeout_ms) return 0;
     delay(10);
   }
@@ -519,7 +281,7 @@ int cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
   const uint32_t t1 = millis();
   uint32_t last_contact = millis();
   while (millis() - last_contact < 120) {
-    if (touch_raw(x, y)) {
+    if (g_board->touch(x, y)) {
       last_contact = millis();
       if (millis() - t1 < 500) {  // average the first half second
         sx += x;
@@ -537,8 +299,10 @@ int cal_wait_tap(int32_t& rx, int32_t& ry, uint32_t timeout_ms) {
 }
 
 void cal_mark_done(int x, int y) {
-  g_cv.fillCircle(x, y, 10, TFT_GREEN);
-  g_cv.pushSprite(0, 0);
+  (void)x;
+  (void)y;
+  for (int i = 0; i < 2; i++) lv_obj_set_style_bg_color(lv_obj_get_child(g_cal_mark, i), kGood, 0);
+  lv_refr_now(g_disp);
   delay(250);
 }
 
@@ -562,19 +326,14 @@ bool cal_solve(const int32_t rx[3], const int32_t ry[3], const int32_t sx[3], co
   return true;
 }
 
-// Blocking. Draws straight to the panel, outside LVGL. Returns true if a new
+// Blocking. Returns true if a new
 // calibration was saved.
 bool run_touch_calibration() {
-  const int32_t tx[4] = {30, kScreenW - 30, 30, kScreenW - 30};
-  const int32_t ty[4] = {30, 30, kScreenH - 30, kScreenH - 30};
-  const uint8_t prev_bright = g_lcd.getBrightness();
-  g_lcd.setBrightness(255);
-  g_cv.setColorDepth(16);
-  g_cv.setPsram(true);
-  if (!g_cv.createSprite(kScreenW, kScreenH)) {
-    ui_log(true, "ui: calibration canvas alloc failed\n");
-    return false;
-  }
+  const int32_t tx[4] = {30, g_w - 30, 30, g_w - 30};
+  const int32_t ty[4] = {30, 30, g_h - 30, g_h - 30};
+  const uint8_t prev_bright = g_backlight;
+  set_backlight(255);
+  cal_page_open();
   bool saved = false;
   bool timed_out = false;
   const char* msg = "Tap the center of the cross";
@@ -611,26 +370,36 @@ bool run_touch_calibration() {
     cal_save(c);
     saved = true;
   }
-  g_cv.fillScreen(TFT_BLACK);
-  g_cv.setTextColor(TFT_WHITE, TFT_BLACK);
-  g_cv.setTextDatum(textdatum_t::middle_center);
-  g_cv.setTextSize(2);
-  g_cv.drawString(saved ? "Touch saved" : "Touch not changed", kScreenW / 2, kScreenH / 2);
-  if (!saved) {
-    g_cv.setTextSize(1);
-    g_cv.drawString(timed_out ? "No tap for 30 s" : "Taps did not line up", kScreenW / 2, kScreenH / 2 + 26);
-  }
-  g_cv.pushSprite(0, 0);
+  lv_obj_add_flag(g_cal_mark, LV_OBJ_FLAG_HIDDEN);
+  cal_page_text(saved ? "Touch saved" : "Touch not changed",
+                saved ? "" : timed_out ? "No tap for 30 s" : "Taps did not line up");
+  lv_refr_now(g_disp);
   delay(saved ? 800 : 2000);
-  g_cv.deleteSprite();
-  g_lcd.setBrightness(prev_bright ? prev_bright : 255);
+  cal_page_close();
+  set_backlight(prev_bright ? prev_bright : 255);
   return saved;
 }
 
+#if WLC_SCREEN_DEBUG
+struct FakeTouch { int x1, y1, x2, y2; uint32_t start, ms; };
+FakeTouch g_fake{};
+bool g_fake_active = false;
+#endif
+
 void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
   int32_t rx = 0, ry = 0, x = 0, y = 0;
-  const bool pressed = touch_raw(rx, ry);
+  bool pressed = g_board->touch(rx, ry);
   if (pressed) cal_map(rx, ry, x, y);
+#if WLC_SCREEN_DEBUG
+  if (g_fake_active) {
+    const uint32_t t = millis() - g_fake.start;
+    pressed = t < g_fake.ms;
+    const int f = std::min<int>(t, g_fake.ms);
+    x = g_fake.x1 + (g_fake.x2 - g_fake.x1) * f / (int)g_fake.ms;
+    y = g_fake.y1 + (g_fake.y2 - g_fake.y1) * f / (int)g_fake.ms;
+    if (!pressed) g_fake_active = false;
+  }
+#endif
   // Holding anywhere for 8 s starts calibration, even if taps land in the
   // wrong place.
   if (pressed) {
@@ -860,6 +629,7 @@ void style_page(lv_obj_t* page) {
   lv_obj_set_flex_flow(page, LV_FLEX_FLOW_COLUMN);
   // Always show a thin scrollbar so content below the fold is discoverable.
   lv_obj_set_scrollbar_mode(page, LV_SCROLLBAR_MODE_ON);
+  lv_obj_set_scroll_dir(page, LV_DIR_VER);
   lv_obj_set_style_width(page, 3, LV_PART_SCROLLBAR);
   lv_obj_set_style_bg_color(page, kMuted, LV_PART_SCROLLBAR);
   lv_obj_set_style_bg_opa(page, LV_OPA_COVER, LV_PART_SCROLLBAR);
@@ -875,6 +645,7 @@ void prefs_load() {
   g_off_after_ms = p.getULong("off", 120000);
   g_volume = std::min<uint8_t>(3, p.getUChar("vol", 2));
   g_ports_hint_seen = p.getBool("phint", false);
+  g_upside_down = p.getBool("flip", false);
   p.end();
   g_tone_amp = kVolumeAmps[g_volume];
 }
@@ -886,6 +657,7 @@ void prefs_save() {
   p.putULong("off", g_off_after_ms);
   p.putUChar("vol", g_volume);
   p.putBool("phint", g_ports_hint_seen);
+  p.putBool("flip", g_upside_down);
   p.end();
   g_tone_amp = kVolumeAmps[g_volume];
 }
@@ -966,7 +738,7 @@ void require_boot(const std::string& what, const std::string& bullets, std::func
 void build_overlays() {
   // toast
   g_toast = lv_obj_create(lv_layer_top());
-  lv_obj_set_size(g_toast, kScreenW - 20, LV_SIZE_CONTENT);
+  lv_obj_set_size(g_toast, g_w - 20, LV_SIZE_CONTENT);
   lv_obj_align(g_toast, LV_ALIGN_BOTTOM_MID, 0, -66);
   lv_obj_set_style_bg_color(g_toast, kPanel, 0);
   lv_obj_set_style_border_color(g_toast, kAccent, 0);
@@ -986,7 +758,7 @@ void build_overlays() {
 
   // BOOT confirmation
   g_boot_overlay = lv_obj_create(lv_layer_top());
-  lv_obj_set_size(g_boot_overlay, kScreenW, kScreenH);
+  lv_obj_set_size(g_boot_overlay, g_w, g_h);
   lv_obj_set_pos(g_boot_overlay, 0, 0);
   lv_obj_set_style_radius(g_boot_overlay, 0, 0);
   lv_obj_set_style_border_width(g_boot_overlay, 0, 0);
@@ -1035,6 +807,15 @@ std::string json_escape(const std::string& in) {
   return out;
 }
 
+// The name for people: "Console 1122" until somebody gives the board a name, as in the app. The
+// board's own name stays what it was, because the app finds the board by it.
+std::string shown_name(const wlc::ui::Snapshot& s) {
+  const std::string& id = s.serial;
+  const bool made = s.hostname.empty() || (id.size() >= 6 && s.hostname == "wlc-console-" + id.substr(id.size() - 6));
+  if (!made) return s.hostname;
+  return id.size() >= 4 ? "Console " + id.substr(id.size() - 4) : "Console";
+}
+
 std::string pairing_payload(const wlc::ui::Snapshot& s) {
   return std::string("{\"v\":1,\"serial\":\"") + json_escape(s.serial) +
          "\",\"hostname\":\"" + json_escape(s.hostname) +
@@ -1050,13 +831,13 @@ void open_qr(const std::string& payload, const std::string& title, const std::st
   set_text(g_qr_countdown, "Closes by itself in 60 s");
   g_qr_opened_ms = millis();
   g_qr_open = true;
-  g_lcd.setBrightness(255);  // easier for the phone camera
+  set_backlight(255);  // easier for the phone camera
   show(g_qr_overlay, true);
   lv_obj_move_foreground(g_qr_overlay);
 }
 
 void close_qr(lv_event_t* = nullptr) {
-  if (g_qr_open) g_lcd.setBrightness(bright_on());
+  if (g_qr_open) set_backlight(bright_on());
   g_qr_open = false;
   show(g_qr_overlay, false);
 }
@@ -1064,7 +845,7 @@ void close_qr(lv_event_t* = nullptr) {
 
 void build_qr_overlay() {
   g_qr_overlay = lv_obj_create(lv_layer_top());
-  lv_obj_set_size(g_qr_overlay, kScreenW, kScreenH);
+  lv_obj_set_size(g_qr_overlay, g_w, g_h);
   lv_obj_set_pos(g_qr_overlay, 0, 0);
   lv_obj_set_style_radius(g_qr_overlay, 0, 0);
   lv_obj_set_style_border_width(g_qr_overlay, 0, 0);
@@ -1075,33 +856,42 @@ void build_qr_overlay() {
 
   // Leaves a 20 px quiet zone each side of the code.
   g_qr = lv_qrcode_create(g_qr_overlay);
-  lv_qrcode_set_size(g_qr, kScreenH >= 480 ? kScreenW - 40 : kScreenW - 70);
+  const int qr_px = landscape() ? g_h - 40 : g_h >= 480 ? g_w - 40 : g_w - 70;
+  const int text_w = landscape() ? g_w - qr_px - 48 : g_w - 16;
+  lv_qrcode_set_size(g_qr, qr_px);
   lv_qrcode_set_dark_color(g_qr, lv_color_hex(0x000000));
   lv_qrcode_set_light_color(g_qr, lv_color_hex(0xFFFFFF));
-  lv_obj_align(g_qr, LV_ALIGN_TOP_MID, 0, 12);
+  if (landscape()) lv_obj_align(g_qr, LV_ALIGN_LEFT_MID, 20, 0);
+  else lv_obj_align(g_qr, LV_ALIGN_TOP_MID, 0, 12);
   lv_obj_remove_flag(g_qr, LV_OBJ_FLAG_CLICKABLE);  // taps fall through to close
 
-  auto mk = [](const lv_font_t* f) {
+  auto mk = [text_w](const lv_font_t* f) {
     lv_obj_t* l = lv_label_create(g_qr_overlay);
     lv_obj_set_style_text_font(l, f, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(0x000000), 0);
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(l, kScreenW - 16);
+    lv_obj_set_width(l, text_w);
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_label_set_text(l, "");
     return l;
   };
   g_qr_title = mk(&lv_font_montserrat_20);
-  lv_obj_align(g_qr_title, LV_ALIGN_TOP_MID, 0, (kScreenH >= 480 ? kScreenW - 40 : kScreenW - 70) + 18);
   g_qr_caption = mk(&lv_font_montserrat_16);
-  lv_obj_align(g_qr_caption, LV_ALIGN_TOP_MID, 0, (kScreenH >= 480 ? kScreenW - 40 : kScreenW - 70) + 42);
   g_qr_countdown = mk(&lv_font_montserrat_16);
   lv_obj_set_style_text_color(g_qr_countdown, lv_color_hex(0x505050), 0);
-  lv_obj_align(g_qr_countdown, LV_ALIGN_BOTTOM_MID, 0, -62);
+  if (landscape()) {
+    lv_obj_align(g_qr_title, LV_ALIGN_TOP_RIGHT, -14, 28);
+    lv_obj_align(g_qr_caption, LV_ALIGN_TOP_RIGHT, -14, 92);
+    lv_obj_align(g_qr_countdown, LV_ALIGN_BOTTOM_RIGHT, -14, -80);
+  } else {
+    lv_obj_align(g_qr_title, LV_ALIGN_TOP_MID, 0, qr_px + 18);
+    lv_obj_align(g_qr_caption, LV_ALIGN_TOP_MID, 0, qr_px + 42);
+    lv_obj_align(g_qr_countdown, LV_ALIGN_BOTTOM_MID, 0, -62);
+  }
   // Only this button closes it, so a bump while scanning does not.
   lv_obj_t* cb = lv_button_create(g_qr_overlay);
-  lv_obj_set_size(cb, kScreenW - 40, 48);
-  lv_obj_align(cb, LV_ALIGN_BOTTOM_MID, 0, -8);
+  lv_obj_set_size(cb, landscape() ? text_w : g_w - 40, 48);
+  lv_obj_align(cb, landscape() ? LV_ALIGN_BOTTOM_RIGHT : LV_ALIGN_BOTTOM_MID, landscape() ? -14 : 0, landscape() ? -20 : -8);
   lv_obj_set_style_bg_color(cb, lv_color_hex(0x000000), 0);
   lv_obj_set_style_shadow_width(cb, 0, 0);
   lv_obj_add_event_cb(cb, close_qr, LV_EVENT_CLICKED, nullptr);
@@ -1140,7 +930,7 @@ lv_obj_t* open_sub(const char* title) {
 void build_sub() {
   lv_obj_t* scr = lv_screen_active();
   g_sub = lv_obj_create(scr);
-  lv_obj_set_size(g_sub, kScreenW, kScreenH - 32);
+  lv_obj_set_size(g_sub, g_w, g_h - 32);
   lv_obj_set_pos(g_sub, 0, 32);
   lv_obj_set_style_radius(g_sub, 0, 0);
   lv_obj_set_style_border_width(g_sub, 0, 0);
@@ -1150,7 +940,7 @@ void build_sub() {
   lv_obj_remove_flag(g_sub, LV_OBJ_FLAG_SCROLLABLE);
 
   lv_obj_t* head = lv_obj_create(g_sub);
-  lv_obj_set_size(head, kScreenW, 52);
+  lv_obj_set_size(head, g_w, 52);
   lv_obj_set_pos(head, 0, 0);
   lv_obj_set_style_radius(head, 0, 0);
   lv_obj_set_style_border_width(head, 0, 0);
@@ -1172,12 +962,12 @@ void build_sub() {
   g_sub_title = lv_label_create(head);
   lv_obj_set_style_text_font(g_sub_title, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(g_sub_title, kText, 0);
-  lv_obj_set_width(g_sub_title, kScreenW - 112);
+  lv_obj_set_width(g_sub_title, g_w - 112);
   lv_label_set_long_mode(g_sub_title, LV_LABEL_LONG_DOT);
   lv_obj_align(g_sub_title, LV_ALIGN_LEFT_MID, 104, 0);
 
   g_sub_body = lv_obj_create(g_sub);
-  lv_obj_set_size(g_sub_body, kScreenW, kScreenH - 32 - 52);
+  lv_obj_set_size(g_sub_body, g_w, g_h - 32 - 52);
   lv_obj_set_pos(g_sub_body, 0, 52);
   lv_obj_set_style_radius(g_sub_body, 0, 0);
   lv_obj_set_style_border_width(g_sub_body, 0, 0);
@@ -1242,65 +1032,25 @@ const char* reset_reason_text(int r) {
 }
 
 // ---------------------------------------------------------------------------
-// Battery. The 2.8" board feeds GPIO9 through a 200k/200k divider (schematic),
-// so the pin sees half the battery voltage. The charger's status pin is not
-// wired to the ESP32, so charging is inferred from the voltage trend.
+// Battery: measured by the board.
 // ---------------------------------------------------------------------------
-struct Battery {
-  float v = 0;           // smoothed volts
-  float hist[24] = {0};  // one sample every 5 s, two minutes
-  int hist_n = 0;
-  uint32_t last_hist_ms = 0;
-  int pct = -1;
-  bool charging = false;
-  bool full_or_none = false;
-};
-Battery g_bat;
-
-int lipo_pct(float v) {
-  static const float tv[] = {3.30f, 3.40f, 3.50f, 3.60f, 3.70f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
-  static const int tp[] = {0, 3, 7, 15, 30, 48, 63, 78, 90, 100};
-  if (v <= tv[0]) return 0;
-  for (int i = 1; i < 10; i++) {
-    if (v <= tv[i]) return tp[i - 1] + (int)((v - tv[i - 1]) / (tv[i] - tv[i - 1]) * (tp[i] - tp[i - 1]));
-  }
-  return 100;
-}
-
-void battery_sample(bool usb_present) {
-  const float now_v = analogReadMilliVolts(kBatteryAdcGpio) * 2 / 1000.0f;
-  g_bat.v = g_bat.v <= 0 ? now_v : g_bat.v * 0.8f + now_v * 0.2f;
-  const uint32_t now = millis();
-  if (now - g_bat.last_hist_ms >= 5000 || g_bat.hist_n == 0) {
-    g_bat.last_hist_ms = now;
-    if (g_bat.hist_n < 24) {
-      g_bat.hist[g_bat.hist_n++] = g_bat.v;
-    } else {
-      memmove(g_bat.hist, g_bat.hist + 1, sizeof(float) * 23);
-      g_bat.hist[23] = g_bat.v;
-    }
-  }
-  const float rise = g_bat.hist_n >= 6 ? g_bat.hist[g_bat.hist_n - 1] - g_bat.hist[0] : 0;
-  g_bat.full_or_none = g_bat.v >= 4.15f && fabsf(rise) < 0.02f && usb_present;
-  g_bat.charging = !g_bat.full_or_none && (rise > 0.02f || (usb_present && g_bat.v < 4.15f));
-  g_bat.pct = lipo_pct(g_bat.v);
-}
+wlc::board::Battery g_bat;
 
 std::string battery_text() {
-  if (g_bat.pct < 0) return "";
-  const char* icon = g_bat.pct > 80 ? LV_SYMBOL_BATTERY_FULL
-                     : g_bat.pct > 55 ? LV_SYMBOL_BATTERY_3
-                     : g_bat.pct > 30 ? LV_SYMBOL_BATTERY_2
-                     : g_bat.pct > 10 ? LV_SYMBOL_BATTERY_1
+  if (!g_bat.present || g_bat.percent < 0) return g_bat.external_power ? LV_SYMBOL_USB : "";
+  const char* icon = g_bat.percent > 80 ? LV_SYMBOL_BATTERY_FULL
+                     : g_bat.percent > 55 ? LV_SYMBOL_BATTERY_3
+                     : g_bat.percent > 30 ? LV_SYMBOL_BATTERY_2
+                     : g_bat.percent > 10 ? LV_SYMBOL_BATTERY_1
                                       : LV_SYMBOL_BATTERY_EMPTY;
   char buf[40];
-  const char* tag = g_bat.pct < 10 ? "LOW " : g_bat.pct < 20 ? LV_SYMBOL_WARNING " " : "";
-  snprintf(buf, sizeof(buf), "%s%s%s %d%%", g_bat.charging || g_bat.full_or_none ? LV_SYMBOL_CHARGE " " : "",
-           tag, icon, g_bat.pct);
+  const char* tag = g_bat.percent < 10 ? "LOW " : g_bat.percent < 20 ? LV_SYMBOL_WARNING " " : "";
+  snprintf(buf, sizeof(buf), "%s%s%s %d%%", g_bat.charging || g_bat.full ? LV_SYMBOL_CHARGE " " : "",
+           tag, icon, g_bat.percent);
   return buf;
 }
 
-int battery_pct_now() { return g_bat.pct; }
+int battery_pct_now() { return g_bat.percent; }
 
 // ---------------------------------------------------------------------------
 // Screens
@@ -1353,7 +1103,7 @@ std::string login_ip(const wlc::ui::Snapshot& s) {
 
 void on_pairing_qr(lv_event_t*) {
   if (!g_last.provisioned) return;  // inert until set up; the note beside it explains
-  open_qr(pairing_payload(g_last), "Scan in WLAN Commander", g_last.hostname);
+  open_qr(pairing_payload(g_last), "Scan in WLAN Commander", shown_name(g_last));
 }
 
 void on_ssh_qr(lv_event_t*) {
@@ -1510,6 +1260,11 @@ void on_port_card(lv_event_t* e) {
   open_port_editor((size_t)(uintptr_t)lv_event_get_user_data(e));
 }
 
+void on_port_live(lv_event_t* e) {
+  const size_t idx = (size_t)(uintptr_t)lv_event_get_user_data(e);
+  if (idx < g_last.ports.size()) wlc::ui::live_open(g_last.ports[idx].path);
+}
+
 lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc, size_t idx) {
   pc.card = lv_obj_create(parent);
   lv_obj_set_width(pc.card, lv_pct(100));
@@ -1552,6 +1307,9 @@ lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc, size_t idx) {
   pc.state = lv_label_create(row);
   lv_obj_set_style_text_font(pc.state, &lv_font_montserrat_20, 0);
 
+  lv_obj_t* live = make_button_outline(row, landscape() ? LV_SYMBOL_EYE_OPEN " Live view" : LV_SYMBOL_EYE_OPEN, on_port_live,
+                                       (void*)(uintptr_t)idx);
+  lv_obj_set_size(live, landscape() ? 150 : 52, 44);
   pc.baud = make_label(pc.card, &lv_font_montserrat_16, kText, "");
   pc.counters = make_label(pc.card, &lv_font_montserrat_16, kMuted, "");
   return pc.card;
@@ -1593,7 +1351,7 @@ const char* const kVolMap[] = {"Off", "Low", "Med", "High", ""};
 void on_bright(lv_event_t* e) {
   g_bright_level = (uint8_t)segment_selected((lv_obj_t*)lv_event_get_target(e));
   prefs_save();
-  g_lcd.setBrightness(bright_on());
+  set_backlight(bright_on());
   toast("Saved", ToastKind::Ok);
 }
 const uint32_t kOffOpts[] = {60000, 120000, 300000, 600000, 0};
@@ -1610,6 +1368,23 @@ void on_volume(lv_event_t* e) {
 void tone_now();
 void on_test_beep(lv_event_t*) { tone_now(); }
 
+void on_turn(lv_event_t*) {
+  g_upside_down = !g_upside_down;
+  g_board->set_upside_down(g_upside_down);
+  if (g_board->touch_is_calibrated() && g_cal.valid) {  // was made for the other way round
+    g_cal = TouchCal{};
+    Preferences p;
+    if (p.begin("wlc_ui", false)) {
+      p.remove("tcal");
+      p.end();
+    }
+  }
+  prefs_save();
+  g_swallow_touch = true;
+  lv_obj_invalidate(lv_screen_active());
+  lv_obj_invalidate(lv_layer_top());
+}
+
 void open_display_page(lv_event_t*) {
   lv_obj_t* b = open_sub("Display and sound");
   make_heading(b, "BRIGHTNESS");
@@ -1620,6 +1395,10 @@ void open_display_page(lv_event_t*) {
   lv_obj_t* d = make_dropdown(b, "1 minute\n2 minutes\n5 minutes\n10 minutes\nNever (uses more battery)", sel);
   lv_obj_add_event_cb(d, on_off_after, LV_EVENT_VALUE_CHANGED, nullptr);
   make_label(b, &lv_font_montserrat_16, kMuted, "The screen dims first. The first tap only wakes it.");
+  if (g_board->set_upside_down(g_upside_down)) {
+    make_button_outline(b, LV_SYMBOL_REFRESH " Turn the screen", on_turn);
+  }
+  if (!g_board->has_sound()) return;
   make_heading(b, "FIND-ME BEEP");
   make_segment(b, kVolMap, g_volume, on_volume);
   make_label(b, &lv_font_montserrat_16, kMuted, "Plays when the app asks the board to identify itself.");
@@ -1734,18 +1513,24 @@ lv_obj_t* g_info_lbl = nullptr;
 void refresh_info() {
   if (!g_info_lbl) return;
   const uint32_t up = millis() / 1000;
-  char buf[420];
+  char buf[480];
+  const std::string name = shown_name(g_last);
+  std::string battery = "none";
+  if (g_bat.present) {
+    snprintf(buf, sizeof(buf), "%.2f V%s", g_bat.millivolts / 1000.0,
+             g_bat.full ? ", full" : g_bat.charging ? ", charging" : "");
+    battery = buf;
+  }
   snprintf(buf, sizeof(buf),
            "Firmware\n  %s\nSerial\n  %s\nName\n  %s\nBoard\n  %s\nUptime\n  %lud %luh %lum\n"
-           "Free memory\n  %u KB internal, %u KB PSRAM\nLast restart\n  %s\nBattery\n  %.2f V%s",
+           "Free memory\n  %u KB internal, %u KB PSRAM\nLast restart\n  %s\nBattery\n  %s",
            g_last.fw_version.c_str(), g_last.serial.c_str(),
-           g_last.hostname.empty() ? "(not set up)" : g_last.hostname.c_str(),
-           kScreenW == 320 ? "ES3C35P 3.5 inch" : "ES3C28P 2.8 inch",
+           name.c_str(),
+           WLC_MODEL_NAME,
            (unsigned long)(up / 86400), (unsigned long)(up / 3600 % 24), (unsigned long)(up / 60 % 60),
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
-           reset_reason_text((int)esp_reset_reason()), g_bat.v,
-           g_bat.full_or_none ? ", full or not connected" : g_bat.charging ? ", charging" : "");
+           reset_reason_text((int)esp_reset_reason()), battery.c_str());
   set_text(g_info_lbl, buf);
 }
 void open_info_page(lv_event_t*) {
@@ -1810,14 +1595,14 @@ void build_hold_ui() {
   lv_obj_set_style_bg_opa(g_hold_lbl, LV_OPA_COVER, 0);
   lv_obj_set_style_pad_all(g_hold_lbl, 10, 0);
   lv_obj_set_style_radius(g_hold_lbl, 8, 0);
-  lv_obj_set_width(g_hold_lbl, kScreenW - 40);
+  lv_obj_set_width(g_hold_lbl, g_w - 40);
   lv_label_set_long_mode(g_hold_lbl, LV_LABEL_LONG_WRAP);
   lv_obj_align(g_hold_lbl, LV_ALIGN_CENTER, 0, 0);
   show(g_hold_lbl, false);
 
   // Covers the whole screen, so a tap works even when touch is badly off.
   g_hold_ask = lv_obj_create(lv_layer_top());
-  lv_obj_set_size(g_hold_ask, kScreenW, kScreenH);
+  lv_obj_set_size(g_hold_ask, g_w, g_h);
   lv_obj_set_pos(g_hold_ask, 0, 0);
   lv_obj_set_style_radius(g_hold_ask, 0, 0);
   lv_obj_set_style_border_width(g_hold_ask, 0, 0);
@@ -1862,6 +1647,51 @@ void hold_feedback() {
   }
 }
 
+// ----- Find me and the wipe warning: the whole screen is the signal -----
+lv_obj_t* g_find = nullptr;
+lv_obj_t* g_find_lbl = nullptr;
+uint32_t g_find_until = 0;
+uint32_t g_wipe_until = 0;
+
+void build_find_me() {
+  g_find = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(g_find, g_w, g_h);
+  lv_obj_set_pos(g_find, 0, 0);
+  lv_obj_set_style_radius(g_find, 0, 0);
+  lv_obj_set_style_border_width(g_find, 0, 0);
+  lv_obj_set_style_bg_opa(g_find, LV_OPA_COVER, 0);
+  lv_obj_remove_flag(g_find, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(g_find, [](lv_event_t*) {
+    if (g_wipe_until) return;
+    g_find_until = 0;
+    if (g_actions.stop_identify) g_actions.stop_identify();
+  }, LV_EVENT_CLICKED, nullptr);
+  g_find_lbl = make_label(g_find, &lv_font_montserrat_28, kBg, "");
+  lv_obj_set_style_text_align(g_find_lbl, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_center(g_find_lbl);
+  show(g_find, false);
+}
+
+// Returns true while it keeps the screen on.
+bool poll_find_me(uint32_t now) {
+  if (g_find_until && (int32_t)(now - g_find_until) >= 0) g_find_until = 0;
+  if (g_wipe_until && (int32_t)(now - g_wipe_until) >= 0) g_wipe_until = 0;
+  const bool active = g_find_until || g_wipe_until;
+  if (!active) {
+    if (!lv_obj_has_flag(g_find, LV_OBJ_FLAG_HIDDEN)) show(g_find, false);
+    return false;
+  }
+  const bool on = now / 400 % 2 == 0;
+  lv_obj_set_style_bg_color(g_find, g_wipe_until ? kBad : on ? kAccent : kText, 0);
+  set_text(g_find_lbl, g_wipe_until ? "Keep holding BOOT to erase all settings.\n\nLet go to keep them."
+                                    : "Here I am\n\n" + shown_name(g_last));
+  if (lv_obj_has_flag(g_find, LV_OBJ_FLAG_HIDDEN)) {
+    show(g_find, true);
+    lv_obj_move_foreground(g_find);
+  }
+  return true;
+}
+
 void build_ui() {
   lv_obj_t* scr = lv_screen_active();
   lv_obj_set_style_bg_color(scr, kBg, 0);
@@ -1870,7 +1700,7 @@ void build_ui() {
 
   // Status bar (32 px)
   lv_obj_t* bar = lv_obj_create(scr);
-  lv_obj_set_size(bar, kScreenW, 32);
+  lv_obj_set_size(bar, g_w, 32);
   lv_obj_set_pos(bar, 0, 0);
   lv_obj_set_style_radius(bar, 0, 0);
   lv_obj_set_style_border_width(bar, 0, 0);
@@ -1881,7 +1711,7 @@ void build_ui() {
   g_host_lbl = lv_label_create(bar);
   lv_obj_set_style_text_font(g_host_lbl, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(g_host_lbl, kText, 0);
-  lv_obj_set_width(g_host_lbl, kScreenW - 110);
+  lv_obj_set_width(g_host_lbl, g_w - 110);
   lv_label_set_long_mode(g_host_lbl, LV_LABEL_LONG_DOT);  // never push the battery off
   lv_label_set_text(g_host_lbl, "");
   lv_obj_align(g_host_lbl, LV_ALIGN_LEFT_MID, 0, 0);
@@ -1891,12 +1721,12 @@ void build_ui() {
   lv_label_set_text(g_batt_lbl, "");
   lv_obj_align(g_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
 
-  // Tabs with a 56 px bottom bar, icon above label
+  // Tabs, icon above label: at the bottom, or at the left on a wide screen
   g_tabs = lv_tabview_create(scr);
-  lv_obj_set_size(g_tabs, kScreenW, kScreenH - 32);
+  lv_obj_set_size(g_tabs, g_w, g_h - 32);
   lv_obj_set_pos(g_tabs, 0, 32);
-  lv_tabview_set_tab_bar_position(g_tabs, LV_DIR_BOTTOM);
-  lv_tabview_set_tab_bar_size(g_tabs, 56);
+  lv_tabview_set_tab_bar_position(g_tabs, landscape() ? LV_DIR_LEFT : LV_DIR_BOTTOM);
+  lv_tabview_set_tab_bar_size(g_tabs, landscape() ? 72 : 56);
   lv_obj_set_style_bg_color(g_tabs, kBg, 0);
 
   lv_obj_t* home = lv_tabview_add_tab(g_tabs, LV_SYMBOL_HOME "\nHome");
@@ -1986,7 +1816,7 @@ void build_ui() {
   make_row(more, LV_SYMBOL_USB "  USB mode", open_usb_page);
   make_row(more, LV_SYMBOL_WIFI "  Connection mode", open_mode_page);
   make_row(more, LV_SYMBOL_BLUETOOTH "  Bluetooth range", open_ble_page);
-  make_row(more, LV_SYMBOL_EYE_OPEN "  Status light", open_led_page);
+  if (WLC_RGB_LED_GPIO >= 0) make_row(more, LV_SYMBOL_EYE_OPEN "  Status light", open_led_page);
   make_row(more, LV_SYMBOL_LIST "  Device info", open_info_page);
   make_row(more, LV_SYMBOL_SETTINGS "  Setup and pairing", open_setup_page);
   make_row(more, LV_SYMBOL_EDIT "  Calibrate touch", on_calibrate);
@@ -1997,7 +1827,7 @@ void build_ui() {
   build_sub();
 
   g_pend_strip = lv_button_create(scr);
-  lv_obj_set_size(g_pend_strip, kScreenW, 34);
+  lv_obj_set_size(g_pend_strip, g_w, 34);
   lv_obj_set_pos(g_pend_strip, 0, 32);
   lv_obj_set_style_radius(g_pend_strip, 0, 0);
   lv_obj_set_style_shadow_width(g_pend_strip, 0, 0);
@@ -2012,141 +1842,42 @@ void build_ui() {
   lv_obj_center(g_pend_strip_lbl);
   show(g_pend_strip, false);
 
+  wlc::ui::live_build(g_w, g_h);
   build_qr_overlay();
   build_overlays();
   build_hold_ui();
+  build_find_me();
 }
 
 }  // namespace
 
 // ---------------------------------------------------------------------------
-// Find tone: ESP32-S3 I2S -> ES8311 codec (I2C 0x18 on the touch bus) ->
-// FM8002E speaker amp (enable on GPIO1, low = on). Pins from the LCDWiki
-// ES3C28P page; register values follow Espressif's ES8311 driver for
-// 16 kHz with MCLK = 256 x fs. Not yet verified on the board.
+// Find-me beeps
 // ---------------------------------------------------------------------------
 namespace {
 
-constexpr int kAmpEnGpio = 1;
-constexpr int kCodecAddr = 0x18;
-constexpr uint32_t kSampleRate = 16000;
-
-i2s_chan_handle_t g_i2s_tx = nullptr;
-bool g_audio_ok = false;
 volatile bool g_tone_busy = false;
 volatile bool g_tone_abort = false;
 
-bool codec_write(uint8_t reg, uint8_t val) {
-  // Use LovyanGFX's I2C on port 0 (already set up for touch) instead of
-  // Wire, so the two drivers do not fight over the same bus.
-  return lgfx::i2c::writeRegister8(0, kCodecAddr, reg, val, 0, 100000).has_value();
-}
-
-bool codec_init() {
-  static const uint8_t seq[][2] = {
-      {0x00, 0x1F}, {0x00, 0x00}, {0x00, 0x80},  // reset, then power on as I2S slave
-      {0x01, 0x3F},                              // all clocks on, MCLK from pin
-      {0x02, 0x00},                              // pre-divide 1, multiply 1 (256 fs)
-      {0x03, 0x10}, {0x04, 0x10},                // ADC / DAC oversampling
-      {0x05, 0x00},                              // ADC / DAC clock divide 1
-      {0x06, 0x03}, {0x07, 0x00}, {0x08, 0xFF},  // BCLK / LRCK dividers
-      {0x09, 0x0C}, {0x0A, 0x0C},                // serial in / out: I2S, 16 bit
-      {0x0B, 0x00}, {0x0C, 0x00},
-      {0x0D, 0x01}, {0x0E, 0x02},                // analog power up
-      {0x12, 0x00}, {0x13, 0x10},                // DAC on, output driver on
-      {0x1C, 0x6A}, {0x37, 0x08},                // bypass DAC equalizer
-      {0x31, 0x00},                              // DAC unmuted
-      {0x32, 0xB4},                              // DAC volume (0xBF = 0 dB)
-  };
-  for (const auto& r : seq) {
-    if (!codec_write(r[0], r[1])) return false;
-    if (r[0] == 0x00) delay(5);
-  }
-  return true;
-}
-
-bool i2s_init() {
-  i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  chan_cfg.auto_clear = true;
-  chan_cfg.dma_desc_num = 3;    // small DMA ring: beeps only, and it lives in internal RAM
-  chan_cfg.dma_frame_num = 128;
-  if (i2s_new_channel(&chan_cfg, &g_i2s_tx, nullptr) != ESP_OK) return false;
-
-  i2s_std_config_t cfg{};
-  cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(kSampleRate);
-  cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
-  cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
-  cfg.gpio_cfg.mclk = kI2sMclk;
-  cfg.gpio_cfg.bclk = kI2sBclk;
-  cfg.gpio_cfg.ws = kI2sWs;
-  cfg.gpio_cfg.dout = kI2sDout;
-  cfg.gpio_cfg.din = I2S_GPIO_UNUSED;
-  if (i2s_channel_init_std_mode(g_i2s_tx, &cfg) != ESP_OK) return false;
-  return i2s_channel_enable(g_i2s_tx) == ESP_OK;
-}
-
-void play_tone(uint32_t freq_hz, uint32_t ms, int16_t amp) {
-  static int16_t buf[256 * 2];  // stereo frames
-  const uint32_t total = kSampleRate * ms / 1000;
-  uint32_t done = 0;
-  float phase = 0.0f;
-  const float step = 2.0f * 3.14159265f * freq_hz / kSampleRate;
-  while (done < total && !g_tone_abort) {
-    const uint32_t n = std::min<uint32_t>(256, total - done);
-    for (uint32_t i = 0; i < n; i++) {
-      // short fade in and out to avoid clicks
-      const uint32_t pos = done + i;
-      float env = 1.0f;
-      const uint32_t fade = kSampleRate / 200;  // 5 ms
-      if (pos < fade) env = (float)pos / fade;
-      if (total - pos < fade) env = (float)(total - pos) / fade;
-      const int16_t v = (int16_t)(amp * env * sinf(phase));
-      buf[i * 2] = v;
-      buf[i * 2 + 1] = v;
-      phase += step;
-      if (phase > 2.0f * 3.14159265f) phase -= 2.0f * 3.14159265f;
-    }
-    size_t written = 0;
-    i2s_channel_write(g_i2s_tx, buf, n * 2 * sizeof(int16_t), &written, pdMS_TO_TICKS(200));
-    done += n;
-  }
-}
-
 void tone_task(void*) {
-  digitalWrite(kAmpEnGpio, LOW);  // amp on
-  delay(20);
+  g_board->sound_on();
   // Three rising chirps, twice: about 2.5 s of sound in total.
   for (int round = 0; round < 2 && !g_tone_abort; round++) {
-    play_tone(1500, 150, g_tone_amp);
-    play_tone(2000, 150, g_tone_amp);
-    play_tone(2600, 220, g_tone_amp);
-    play_tone(1, 600, 0);  // silence
+    g_board->tone(1500, 150, g_tone_amp, g_tone_abort);
+    g_board->tone(2000, 150, g_tone_amp, g_tone_abort);
+    g_board->tone(2600, 220, g_tone_amp, g_tone_abort);
+    g_board->tone(1, 600, 0, g_tone_abort);  // silence
   }
-  digitalWrite(kAmpEnGpio, HIGH);  // amp off (no idle hiss)
+  g_board->sound_off();
   g_tone_busy = false;
   vTaskDelete(nullptr);
-}
-
-void audio_init() {
-  pinMode(kAmpEnGpio, OUTPUT);
-  digitalWrite(kAmpEnGpio, HIGH);  // keep the amp off until needed
-  if (!i2s_init()) {  // codec needs MCLK running before it is configured
-    ui_log(true, "ui: audio i2s init failed\n");
-    return;
-  }
-  if (!codec_init()) {
-    ui_log(true, "ui: audio codec ES8311 not answering at 0x18\n");
-    return;
-  }
-  g_audio_ok = true;
-  ui_log(true, "ui: audio ready\n");
 }
 
 }  // namespace
 
 namespace {
 void tone_start() {
-  if (!g_audio_ok || g_tone_busy || g_tone_amp == 0) return;
+  if (!g_board->has_sound() || g_tone_busy || g_tone_amp == 0) return;
   g_tone_busy = true;
   g_tone_abort = false;
   if (xTaskCreate(tone_task, "wlc_tone", 4096, nullptr, 3, nullptr) != pdPASS) {
@@ -2165,59 +1896,39 @@ void tone_now() {
 namespace wlc {
 namespace ui {
 
-// Debug aid: release the touch controller from reset and list I2C devices on
-// the touch bus. FT6336G should answer at 0x38.
-static void touch_i2c_probe() {
-  pinMode(kTouchRst, OUTPUT);
-  digitalWrite(kTouchRst, LOW);
-  delay(10);
-  digitalWrite(kTouchRst, HIGH);
-  delay(100);
-  pinMode(kTouchInt, INPUT_PULLUP);
-  Wire.begin(kI2cSda, kI2cScl, 100000);
-  int found = 0;
-  for (uint8_t a = 0x08; a < 0x78; a++) {
-    Wire.beginTransmission(a);
-    if (Wire.endTransmission() == 0) {
-      ui_log(true, "ui: i2c device at 0x%02X\n", a);
-      found++;
-    }
-  }
-  if (!found) ui_log(true, "ui: i2c scan found no devices on the touch bus\n");
-  Wire.end();
-}
-
 void begin(const Actions& actions) {
   g_actions = actions;
   prefs_load();
-  touch_i2c_probe();
-  g_lcd.init();
-  board_touch_init();
-  ui_log(true, "ui: touch %s\n", touch_present() ? "ready" : "missing");
-  audio_init();
-  g_lcd.setRotation(0);  // portrait
-  g_lcd.setBrightness(bright_on());
-  cal_load();
-  if (!g_cal.valid && touch_present()) {
-    run_touch_calibration();  // first boot
+  g_board = wlc::board::driver();
+  if (!g_board || !g_board->begin()) {
+    ui_log(true, "ui: the board's screen did not start\n");
+    if (!g_board) return;
   }
+  if (g_upside_down) g_upside_down = g_board->set_upside_down(true);
+  g_w = g_board->screen().width;
+  g_h = g_board->screen().height;
+  ui_log(true, "ui: touch %s, sound %s\n", g_board->touch_present() ? "ready" : "missing",
+         g_board->has_sound() ? "ready" : "missing");
+  cal_load();
 
   lv_init();
   lv_tick_set_cb(tick_cb);
 
-  const size_t buf_bytes = kScreenW * kBufLines * sizeof(uint16_t);
-  g_buf1 = static_cast<uint8_t*>(heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-  g_buf2 = static_cast<uint8_t*>(heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
-  if (!g_buf1 || !g_buf2) {
+  const size_t buf_bytes = g_w * kBufLines * sizeof(uint16_t);
+  g_buf = static_cast<uint8_t*>(heap_caps_malloc(buf_bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+  if (!g_buf) {
     ui_log(true, "ui: display buffer alloc failed\n");
     return;
   }
+#if WLC_SCREEN_DEBUG
+  g_shadow = static_cast<uint16_t*>(heap_caps_calloc(g_w * g_h, sizeof(uint16_t), MALLOC_CAP_SPIRAM));
+#endif
 
-  g_disp = lv_display_create(kScreenW, kScreenH);
+  g_disp = lv_display_create(g_w, g_h);
   lv_display_set_color_format(g_disp, LV_COLOR_FORMAT_RGB565);
-  lv_display_set_buffers(g_disp, g_buf1, g_buf2, buf_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_buffers(g_disp, g_buf, nullptr, buf_bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(g_disp, flush_cb);
-  if (kNeedsX4Align) lv_display_add_event_cb(g_disp, x4_rounder_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
+  if (g_board->screen().x_align > 1) lv_display_add_event_cb(g_disp, align_cb, LV_EVENT_INVALIDATE_AREA, nullptr);
 
   // Dark default theme first, then our own high-contrast styles on top.
   lv_theme_t* th = lv_theme_default_init(g_disp, kAccent, kGood, true, &lv_font_montserrat_20);
@@ -2229,6 +1940,11 @@ void begin(const Actions& actions) {
   lv_indev_set_read_cb(indev, touch_cb);
 
   build_ui();
+  lv_refr_now(g_disp);  // no flash of an empty panel: light it when there is a picture
+  set_backlight(bright_on());
+  if (!g_cal.valid && !g_board->touch_is_calibrated() && g_board->touch_present()) {
+    run_touch_calibration();  // first boot
+  }
   g_last_activity_ms = millis();
 }
 
@@ -2270,8 +1986,32 @@ void poll() {
   }
 
   // Stay awake while something needs the user's eyes.
-  const bool busy = g_qr_open || g_last.pending_confirm || g_boot_waiting;
+  const bool finding = poll_find_me(now);
+  wlc::ui::live_poll(g_screen != ScreenState::Off);
+
+  // The side button wakes the screen, or switches it off.
+  static bool side_was = false;
+  static uint32_t side_ms = 0;
+  if (now - side_ms >= 50) {
+    side_ms = now;
+    const bool side = g_board->side_button();
+    if (side && !side_was) {
+      if (g_screen == ScreenState::On && g_off_after_ms) {
+        g_last_activity_ms = now - g_off_after_ms;
+        g_side_dark = true;
+      } else {
+        g_last_activity_ms = now;
+        g_side_dark = false;
+      }
+    }
+    side_was = side;
+  }
+
+  // On the charger the live view stays lit; on the battery it goes dark like everything else.
+  const bool watching = live_is_open() && g_bat.external_power && !g_side_dark;
+  const bool busy = finding || watching || g_qr_open || g_last.pending_confirm || g_boot_waiting;
   if (busy) g_last_activity_ms = now;
+  if (g_side_dark && now - g_last_activity_ms < g_off_after_ms) g_side_dark = false;
   const uint32_t idle = now - g_last_activity_ms;
   if (g_off_after_ms && idle >= g_off_after_ms) {
     set_screen(ScreenState::Off);
@@ -2310,10 +2050,69 @@ void poll() {
   lv_timer_handler();
 }
 
-void find_tone() { tone_start(); }
-void find_tone_stop() { g_tone_abort = true; }
+void find_me(uint32_t ms) {
+  if (!g_disp) return;
+  g_find_until = ms ? std::max<uint32_t>(1, millis() + ms) : 0;
+  if (ms) tone_start();
+  else g_tone_abort = true;
+}
+
+void notice(const char* text) {
+  if (!g_disp) return;
+  g_last_activity_ms = millis();
+  toast(text);
+}
+
+void wipe_warning() {
+  if (g_disp) g_wipe_until = std::max<uint32_t>(1, millis() + 400);
+}
+
+bool debug_line(const std::string& line, const std::function<void(const std::string&)>& reply) {
+#if WLC_SCREEN_DEBUG
+  int x = 0, y = 0, x2 = 0, y2 = 0, ms = 80;
+  if (line == "WLCSHOT") {
+    if (!g_shadow) return false;
+    lv_refr_now(g_disp);
+    reply("WLCSHOT " + std::to_string(g_w) + " " + std::to_string(g_h));
+    // Runs of equal pixels: count (1 byte), colour (2 bytes).
+    std::vector<uint8_t> out;
+    const size_t n = (size_t)g_w * g_h;
+    for (size_t i = 0; i < n;) {
+      size_t k = 1;
+      while (k < 255 && i + k < n && g_shadow[i + k] == g_shadow[i]) k++;
+      out.push_back((uint8_t)k);
+      out.push_back((uint8_t)g_shadow[i]);
+      out.push_back((uint8_t)(g_shadow[i] >> 8));
+      i += k;
+      if (out.size() >= 1500 || i >= n) {
+        reply("WLCPIX " + base64_encode(out.data(), out.size()));
+        out.clear();
+      }
+    }
+    reply("WLCEND");
+    return true;
+  }
+  if (sscanf(line.c_str(), "WLCTAP %d %d", &x, &y) == 2) {
+    g_fake = {x, y, x, y, millis(), 80};
+    g_fake_active = true;
+    reply("WLCOK");
+    return true;
+  }
+  if (sscanf(line.c_str(), "WLCDRAG %d %d %d %d %d", &x, &y, &x2, &y2, &ms) == 5) {
+    g_fake = {x, y, x2, y2, millis(), (uint32_t)std::max(1, ms)};
+    g_fake_active = true;
+    reply("WLCOK");
+    return true;
+  }
+#else
+  (void)line;
+  (void)reply;
+#endif
+  return false;
+}
 
 void update(const Snapshot& s) {
+#if WLC_SCREEN_DEBUG
   static uint32_t last_summary = 0;
   if (millis() - last_summary >= 5000) {
     last_summary = millis();
@@ -2328,21 +2127,22 @@ void update(const Snapshot& s) {
     }
     wlc::usb_cdc_log(g_boot_summary.c_str());
   }
+#endif
   if (!g_disp) return;
   g_last = s;
   char buf[240];
 
   // Status bar
-  set_text(g_host_lbl, s.hostname.empty() ? "wlc-console" : s.hostname);
-  battery_sample(s.usb_connected);
+  set_text(g_host_lbl, shown_name(s));
+  if (!g_board->battery(g_bat)) g_bat = {};
   set_text(g_batt_lbl, battery_text());
-  if (g_bat.pct >= 0 && g_bat.pct < 10 && !g_bat.charging && !g_low_warned) {
+  if (g_bat.percent >= 0 && g_bat.percent < 10 && !g_bat.charging && !g_low_warned) {
     g_low_warned = true;
     toast("Battery low. Charge soon.", ToastKind::Warn);
   }
-  if (g_bat.pct >= 15) g_low_warned = false;
-  lv_obj_set_style_text_color(g_batt_lbl, g_bat.pct >= 0 && g_bat.pct < 10 ? kBad
-                                          : g_bat.pct >= 0 && g_bat.pct < 20 ? kWarn
+  if (g_bat.percent >= 15) g_low_warned = false;
+  lv_obj_set_style_text_color(g_batt_lbl, g_bat.percent >= 0 && g_bat.percent < 10 ? kBad
+                                          : g_bat.percent >= 0 && g_bat.percent < 20 ? kWarn
                                                                              : kText, 0);
 
   // Home: pending change
@@ -2388,9 +2188,15 @@ void update(const Snapshot& s) {
 
   // Ports
   update_ports(s.ports);
+  for (const auto& p : s.ports) {
+    if (p.path != live_port()) continue;
+    snprintf(buf, sizeof(buf), "%lu %u%c%u%s", (unsigned long)p.baud, p.data_bits, p.parity ? p.parity : 'N', p.stop_bits,
+             p.online ? "" : ", not connected");
+    live_set_title(buf);
+  }
 
   // Conn (public information only)
-  set_text(g_conn_ble, (s.hostname.empty() ? std::string("on") : s.hostname) + (s.ble_long_range ? "\nlong range" : ""));
+  set_text(g_conn_ble, shown_name(s) + (s.ble_long_range ? "\nlong range" : ""));
   set_text(g_conn_usb, usb_role_text(s.usb_role) + (s.usb_ip.empty() ? "" : "\n" + s.usb_ip));
   if (s.deployment_mode == "hotspot") {
     set_text(g_conn_net, "Hotspot " + s.ap_ssid + (s.active_ip.empty() ? "" : "\n" + s.active_ip));

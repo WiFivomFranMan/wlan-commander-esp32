@@ -14,6 +14,7 @@
 #include "wlc_platform.h"
 #include "wlc_serial_mux.h"
 #include "wlc_ssh_server.h"
+#include "wlc_term.h"
 
 #include <cassert>
 #include <cstdio>
@@ -899,6 +900,88 @@ void test_provision_contract() {
   }
 }
 
+std::string term_row(const Terminal& t, int row, int back = 0) {
+  const TermCell* c = t.row(row, back);
+  std::string s;
+  for (int i = 0; i < t.cols(); i++) s += c[i].ch;
+  s.erase(s.find_last_not_of(' ') + 1);
+  return s;
+}
+
+void test_live_view_terminal() {
+  auto feed = [](Terminal& t, const std::string& s) { t.feed(reinterpret_cast<const uint8_t*>(s.data()), s.size()); };
+  {
+    Terminal t(80, 24, 100);
+    feed(t, "switch>enable\r\nPassword: \r\nswitch#");
+    EXPECT_EQ(term_row(t, 0), std::string("switch>enable"));
+    EXPECT_EQ(term_row(t, 2), std::string("switch#"));
+    EXPECT_EQ(t.cursor_row(), 2);
+    EXPECT_EQ(t.cursor_col(), 7);
+    // The "--More--" of a pager is wiped with backspaces.
+    feed(t, "\r\n --More-- \b\b\b\b\b\b\b\b\b\b          \b\b\b\b\b\b\b\b\b\bVlan10");
+    EXPECT_EQ(term_row(t, 3), std::string("Vlan10"));
+  }
+  {  // exactly 80 characters fit; the 81st wraps, and CR LF after the 80th leaves no empty row
+    Terminal t(80, 24, 100);
+    feed(t, std::string(80, 'a') + "\r\nb");
+    EXPECT_EQ(term_row(t, 0).size(), static_cast<size_t>(80));
+    EXPECT_EQ(term_row(t, 1), std::string("b"));
+    feed(t, "\r\n" + std::string(81, 'c'));
+    EXPECT_EQ(term_row(t, 3), std::string("c"));
+  }
+  {  // history, and staying on the same text
+    Terminal t(20, 4, 10);
+    for (int i = 0; i < 30; i++) feed(t, "line " + std::to_string(i) + "\r\n");
+    EXPECT_EQ(term_row(t, 0), std::string("line 27"));
+    EXPECT_EQ(t.history_size(), 10);
+    EXPECT_EQ(term_row(t, 0, 3), std::string("line 24"));
+    EXPECT_EQ(term_row(t, 0, 999), std::string("line 17"));
+    EXPECT_EQ(t.scrolled_rows(), static_cast<uint64_t>(27));
+  }
+  {  // cursor moves, erase, insert, delete, scroll region
+    Terminal t(20, 5, 10);
+    feed(t, "\x1b[2J\x1b[3;5Hmid\x1b[1;1Htop\x1b[5;1Hend");
+    EXPECT_EQ(term_row(t, 2), std::string("    mid"));
+    EXPECT_EQ(term_row(t, 0), std::string("top"));
+    feed(t, "\x1b[3;5H\x1b[2@xy\x1b[1;2H\x1b[K");
+    EXPECT_EQ(term_row(t, 2), std::string("    xymid"));
+    EXPECT_EQ(term_row(t, 0), std::string("t"));
+    feed(t, "\x1b[3;5H\x1b[2P");
+    EXPECT_EQ(term_row(t, 2), std::string("    mid"));
+    feed(t, "\x1b[2;4r\x1b[4;1Hlast\r\nnew");
+    EXPECT_EQ(term_row(t, 0), std::string("t"));
+    EXPECT_EQ(term_row(t, 1), std::string("    mid"));
+    EXPECT_EQ(term_row(t, 2), std::string("last"));
+    EXPECT_EQ(term_row(t, 3), std::string("new"));
+    EXPECT_EQ(term_row(t, 4), std::string("end"));
+    EXPECT_EQ(t.history_size(), 0);
+  }
+  {  // colours, titles, frames and other alphabets
+    Terminal t(20, 5, 10);
+    feed(t, "\x1b[1;31mFAIL\x1b[0m ok \x1b[7mrev\x1b[m");
+    EXPECT_EQ(static_cast<int>(t.row(0)[0].attr), 9);
+    EXPECT_EQ(static_cast<int>(t.row(0)[5].attr), 7);
+    EXPECT_EQ(static_cast<int>(t.row(0)[8].attr), 0x87);
+    feed(t, "\r\n\x1b]0;a title\x07x\xE2\x94\x80\xE2\x94\x82\xC3\xA9\x1b(0qx\x1b(Bq");
+    EXPECT_EQ(term_row(t, 1), std::string("x-|?-|q"));
+  }
+  {  // a sequence cut in two pieces, and noise from a wrong speed: no crash, always inside
+    Terminal t(20, 5, 10);
+    feed(t, "\x1b[3");
+    feed(t, "1mA");
+    EXPECT_EQ(static_cast<int>(t.row(0)[0].attr), 1);
+    uint32_t seed = 12345;
+    std::string noise;
+    for (int i = 0; i < 200000; i++) {
+      seed = seed * 1664525u + 1013904223u;
+      noise += static_cast<char>(i % 7 == 0 ? 0x1B : i % 7 == 1 ? '[' : (seed >> 24));
+    }
+    feed(t, noise);
+    EXPECT_TRUE(t.cursor_row() >= 0 && t.cursor_row() < 5 && t.cursor_col() >= 0 && t.cursor_col() < 20);
+    EXPECT_TRUE(t.history_size() <= 10);
+  }
+}
+
 void test_full_log_starts_over_without_overwriting() {
   struct CountingStorage : MemoryLogStorage {
     int shredded = 0, removed = 0;
@@ -924,6 +1007,7 @@ int main() {
   test_rpc_autobaud_and_permissions();
   test_provision_contract();
   test_boot_button_power_up_guard();
+  test_live_view_terminal();
   test_full_log_starts_over_without_overwriting();
   test_real_openssh_integration();
 

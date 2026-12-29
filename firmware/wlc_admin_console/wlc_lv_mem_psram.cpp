@@ -9,7 +9,9 @@
  * and SSH need. Falls back to internal RAM only if PSRAM is full.
  */
 
-#if defined(WLC_BOARD_ES3C28P) || defined(WLC_BOARD_ES3C35P)
+#include "src/boards/wlc_board_pins.h"
+
+#if WLC_HAS_SCREEN
 
 #include <esp_heap_caps.h>
 #include <lvgl.h>

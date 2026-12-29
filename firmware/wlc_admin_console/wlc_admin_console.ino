@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <nvs_flash.h>
 #include <esp_system.h>
+#include <driver/uart.h>
 #include <esp_heap_caps.h>
 
 #include "wlc_boot_button.h"
@@ -18,6 +19,8 @@
 #include "wlc_serial_mux.h"
 #include "wlc_ssh_server.h"
 #include "wlc_ui.h"
+#include "wlc_ui_live.h"
+#include "src/boards/wlc_board.h"
 #if WLC_HAS_UI
 #include <Preferences.h>
 #endif
@@ -50,6 +53,32 @@ uint64_t g_last_usb_status_ms = 0;
 uint64_t g_last_flight_flush_ms = 0;
 uint64_t g_last_ui_update_ms = 0;
 std::string g_serial_line_buf;
+#if !WLC_SCREEN_DEBUG
+#define WLC_STAGE(name) do {} while (0)
+#else
+uint32_t g_max_loop_ms = 0;
+std::string g_shown_name;  // WLCNAME: a made-up name for pictures
+const char* g_slow_stage = "";
+uint32_t g_slow_stage_ms = 0, g_stage_start = 0;
+void stage_done(const char* name) {
+  const uint32_t now = millis();
+  if (now - g_stage_start > g_slow_stage_ms) { g_slow_stage_ms = now - g_stage_start; g_slow_stage = name; }
+  g_stage_start = now;
+}
+#define WLC_STAGE(name) stage_done(name)
+// The last crash, kept over the restart: USB is gone by the time the core would print it.
+struct CrashNote { uint32_t magic; int core; const void* pc; char reason[40]; char task[17]; unsigned n; uint32_t bt[24]; };
+RTC_NOINIT_ATTR CrashNote g_crash;
+void IRAM_ATTR on_crash(arduino_panic_info_t* i, void*) {
+  g_crash.magic = 0xC4A5C4A5;
+  g_crash.core = i->core;
+  g_crash.pc = i->pc;
+  for (int k = 0; k < 39; k++) { g_crash.reason[k] = i->reason ? i->reason[k] : 0; if (!g_crash.reason[k]) break; }
+  g_crash.reason[39] = 0;
+  g_crash.n = i->backtrace_len < 24 ? i->backtrace_len : 24;
+  for (unsigned k = 0; k < g_crash.n; k++) g_crash.bt[k] = i->backtrace[k];
+}
+#endif
 
 #if WLC_HAS_UI
 // Confirm token of the last change made on the touchscreen. Kept in NVS so a
@@ -89,8 +118,10 @@ void heap_log(const char* where, bool keep) {
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+#if WLC_SCREEN_DEBUG
   Serial.print(buf);
   usb_cdc_log(buf);
+#endif
   if (keep) g_heap_boot_log += buf;
 }
 
@@ -136,6 +167,9 @@ void update_ui(uint64_t now_ms) {
     row.tx_bytes = p.tx_bytes;
     snap.ports.push_back(row);
   }
+#if WLC_SCREEN_DEBUG
+  if (!g_shown_name.empty()) snap.hostname = g_shown_name;
+#endif
   ui::update(snap);
 #else
   (void)now_ms;
@@ -146,7 +180,7 @@ void update_ui(uint64_t now_ms) {
 // Used by the app (BLE), SSH, USB control and the touchscreen.
 void find_me(uint32_t ms) {
   g_wireless.trigger_identify(ms);
-  ui::find_tone();
+  ui::find_me(ms);
 }
 
 bool boot_window_active(uint64_t now_ms) {
@@ -181,6 +215,64 @@ void handle_usb_ctl_line(const std::string& raw_line, std::function<void(const s
     line.erase(line.begin());
   }
   if (line.empty()) return;
+
+  if (ui::debug_line(line, reply_fn)) return;
+#if WLC_SCREEN_DEBUG
+  // Joins TX to RX inside the chip, so that real serial data can be tried without a wire.
+  if (line == "WLCLOOP 1" || line == "WLCLOOP 0") {
+    uart_set_loop_back(UART_NUM_1, line.back() == '1');
+    reply_fn("WLCOK");
+    return;
+  }
+  // WLCLOAD <rows> [priority] [core]: the board itself fills port 1, so that nothing but the port is measured.
+  static volatile uint32_t load_rows = 0;
+  unsigned rows = 0, prio = 1, core = 0;
+  if (sscanf(line.c_str(), "WLCLOAD %u %u %u", &rows, &prio, &core) >= 1 && load_rows == 0) {
+    load_rows = rows;
+    g_max_loop_ms = g_slow_stage_ms = 0;
+    reply_fn("WLCOK");
+    xTaskCreatePinnedToCore([](void*) {
+      char row[81];
+      for (uint32_t i = 0; i < load_rows; i++) {
+        snprintf(row, sizeof(row), "%06u the quick brown fox jumps over the lazy dog, row after row after row 0123\r\n", (unsigned)i);
+        g_mux.write_to_port("/dev/ttyS1", reinterpret_cast<const uint8_t*>(row), strlen(row));
+      }
+      load_rows = 0;
+      vTaskDelete(nullptr);
+    }, "wlc_load", 4096, nullptr, prio, nullptr, core);
+    return;
+  }
+  if (line.rfind("WLCNAME ", 0) == 0) {
+    g_shown_name = line.substr(8);
+    reply_fn("WLCOK");
+    return;
+  }
+  if (line == "WLCCRASH") {
+    std::string out = "WLCCRASH none";
+    if (g_crash.magic == 0xC4A5C4A5) {
+      char b[80];
+      snprintf(b, sizeof(b), "WLCCRASH core %d pc %p %s :", g_crash.core, g_crash.pc, g_crash.reason);
+      out = b;
+      for (unsigned k = 0; k < g_crash.n; k++) { snprintf(b, sizeof(b), " 0x%08x", (unsigned)g_crash.bt[k]); out += b; }
+    }
+    reply_fn(out);
+    return;
+  }
+  if (line == "WLCSTAT") {
+    SerialPortInfo pi;
+    g_mux.get_port_info("/dev/ttyS1", pi);
+    char out[160];
+    snprintf(out, sizeof(out), "WLCSTAT busy=%d tx=%llu rx=%llu lost=%lld maxloop=%ums slowest=%s %ums", load_rows != 0, pi.tx_bytes, pi.rx_bytes,
+             (long long)(pi.tx_bytes - pi.rx_bytes), (unsigned)g_max_loop_ms, g_slow_stage, (unsigned)g_slow_stage_ms);
+    reply_fn(out);
+    return;
+  }
+  if (line.rfind("WLCSEND ", 0) == 0) {
+    std::vector<uint8_t> bytes;
+    if (base64_decode(line.substr(8), bytes)) reply_fn("WLCOK " + std::to_string(g_mux.write_to_port("/dev/ttyS1", bytes.data(), bytes.size())));
+    return;
+  }
+#endif
 
   uint64_t now_ms = monotonic_ms();
   if (line == "WLCINFO?") {
@@ -307,7 +399,7 @@ void poll_boot_button(uint64_t now_ms) {
       break;
     case BootButton::Event::Wipe:
       // Anti-Theft 10s BOOT physical factory wipe: shred NVS keys/secrets AND LittleFS flight log!
-      neopixelWrite(WLC_RGB_LED_GPIO, 120, 0, 0);
+      board::status_light(120, 0, 0);
       g_ssh.stop();
       g_cfg.factory_wipe_all(now_ms);
       Serial.println("WLC_WIPE_COMPLETE");
@@ -316,8 +408,9 @@ void poll_boot_button(uint64_t now_ms) {
       break;
     case BootButton::Event::WipeWarning: {
       // Visual warning feedback as wipe countdown approaches 10s
+      ui::wipe_warning();
       bool pulse = ((now_ms / 150) % 2) == 0;
-      neopixelWrite(WLC_RGB_LED_GPIO, pulse ? 90 : 10, 0, 0);
+      board::status_light(pulse ? 90 : 10, 0, 0);
       break;
     }
     case BootButton::Event::ShortPress:
@@ -326,6 +419,7 @@ void poll_boot_button(uint64_t now_ms) {
       // Short press opens 60s physical USB provisioning window
       g_boot_window_until_ms = now_ms + 60000ULL;
       g_wireless.trigger_identify(1500);
+      ui::notice("BOOT pressed. Setup over USB is open for 60 seconds.");
       break;
     case BootButton::Event::None:
       break;
@@ -339,6 +433,9 @@ void setup() {
   // Screen builds: ordinary allocations over 256 bytes go to PSRAM first, so
   // internal RAM stays free for Bluetooth, USB and display DMA.
   heap_caps_malloc_extmem_enable(256);
+#endif
+#if WLC_SCREEN_DEBUG
+  set_arduino_panic_handler(on_crash, nullptr);
 #endif
   Serial.begin(115200);
   heap_log("start", true);
@@ -396,12 +493,13 @@ void setup() {
 
 #if WLC_HAS_UI
   ui_token_load();
+  g_mux.add_rx_listener([](const std::string& port, const uint8_t* data, size_t len) { ui::live_feed(port, data, len); });
 #endif
   ui::begin({
       [](uint32_t ms) { find_me(ms); },
       []() {
         g_wireless.trigger_identify(0);  // ends the blink now
-        ui::find_tone_stop();
+        ui::find_me(0);
       },
 #if WLC_HAS_UI
       ui_stage,
@@ -418,7 +516,12 @@ void setup() {
 
 void loop() {
   uint64_t now_ms = monotonic_ms();
+  WLC_STAGE("rest");
 
+#if WLC_SCREEN_DEBUG
+  static uint64_t last_pass_ms = now_ms;
+  g_max_loop_ms = std::max<uint32_t>(g_max_loop_ms, now_ms - last_pass_ms);
+  last_pass_ms = now_ms;
   static uint64_t last_heap_ms = 0;
   if (now_ms - last_heap_ms >= 10000) {
     last_heap_ms = now_ms;
@@ -426,21 +529,28 @@ void loop() {
     usb_cdc_log(g_heap_boot_log.c_str());
     heap_log("now", false);
   }
+#endif
 
   poll_boot_button(now_ms);
+  WLC_STAGE("boot");
   g_mux.poll_all();
+  WLC_STAGE("serial");
 
 #if WLC_TARGET_S3
   g_usb_s3.poll();
+  WLC_STAGE("usb");
 #endif
 
   g_wireless.poll(now_ms);
+  WLC_STAGE("wireless");
 
   ui::poll();
+  WLC_STAGE("screen");
   if (now_ms - g_last_ui_update_ms >= 1000) {
     g_last_ui_update_ms = now_ms;
     update_ui(now_ms);
   }
+  WLC_STAGE("status");
 
   // Commit-Confirm 90-second anti-lockout rollback timer
   bool rolled_back = false;
@@ -482,6 +592,7 @@ void loop() {
     g_last_flight_flush_ms = now_ms;
     g_flight_log.flush();
   }
+  WLC_STAGE("flush");
 
   if (now_ms - g_last_usb_status_ms >= 2000) {
     g_last_usb_status_ms = now_ms;
