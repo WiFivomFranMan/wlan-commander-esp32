@@ -8,6 +8,10 @@ ARDUINO_CLI="${ARDUINO_CLI:-/opt/homebrew/bin/arduino-cli}"
 
 TARGET="${1:-all}"
 
+# ESP32-S3 USB: route TinyUSB control replies through wlc_usb_s3.cpp so the CDC-NCM
+# NTB parameters satisfy Windows 11 usbncm.sys (KB5124008). See __wrap_tud_control_xfer.
+S3_LDFLAGS="-Wl,--wrap=tud_control_xfer"
+
 build_s3() {
   local out_dir="${S3_OUT_DIR:-/tmp/wlc-s3-console-build}"
   local cache_dir="/tmp/wlc-s3-console-cache"
@@ -16,6 +20,7 @@ build_s3() {
   "$ARDUINO_CLI" compile \
     --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
     --build-property "build.partitions=large_spiffs_16MB" \
+    --build-property "compiler.c.elf.extra_flags=${S3_LDFLAGS}" \
     --build-property "compiler.cpp.extra_flags=-DWLC_FW_GIT=\"${FW_GIT}\"" \
     --build-path "$cache_dir" \
     --output-dir "$out_dir" \
@@ -32,6 +37,7 @@ build_es3c28p() {
   "$ARDUINO_CLI" compile \
     --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
     --build-property "build.partitions=large_spiffs_16MB" \
+    --build-property "compiler.c.elf.extra_flags=${S3_LDFLAGS}" \
     --build-property "compiler.cpp.extra_flags=-DWLC_FW_GIT=\"${FW_GIT}\" -DWLC_BOARD_ES3C28P=1 ${lv_flags}" \
     --build-property "compiler.c.extra_flags=${lv_flags}" \
     --build-property "compiler.S.extra_flags=${lv_flags}" \
@@ -50,6 +56,7 @@ build_es3c35p() {
   "$ARDUINO_CLI" compile \
     --fqbn "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default" \
     --build-property "build.partitions=large_spiffs_16MB" \
+    --build-property "compiler.c.elf.extra_flags=${S3_LDFLAGS}" \
     --build-property "compiler.cpp.extra_flags=-DWLC_FW_GIT=\"${FW_GIT}\" -DWLC_BOARD_ES3C35P=1 ${lv_flags}" \
     --build-property "compiler.c.extra_flags=${lv_flags}" \
     --build-property "compiler.S.extra_flags=${lv_flags}" \
