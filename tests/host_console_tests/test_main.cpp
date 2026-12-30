@@ -13,6 +13,7 @@
 #include "wlc_json.h"
 #include "wlc_platform.h"
 #include "wlc_serial_mux.h"
+#include "wlc_live_lock.h"
 #include "wlc_ssh_server.h"
 #include "wlc_term.h"
 
@@ -2147,6 +2148,98 @@ void test_full_log_starts_over_without_overwriting() {
   EXPECT_EQ(storage.shredded, 2);
 }
 
+void test_live_view_is_locked_by_default() {
+  MemoryKvBackend kv;
+  ConfigStore cfg(&kv, nullptr);
+  EXPECT_TRUE(cfg.load(0));
+  EXPECT_EQ(cfg.active().live_view_mode(), std::string("open"));  // not set up: nobody could sign in yet
+
+  JsonValue setup = JsonValue::make_object();
+  setup.set("admin_password", JsonValue::make_string("example-password"));
+  setup.set("security_tier", JsonValue::make_string("gobag_rescue"));
+  std::string err, tok;
+  bool reboot = false;
+  EXPECT_TRUE(cfg.provision(setup, err));
+  EXPECT_EQ(cfg.active().live_view_mode(), std::string("off"));
+
+  auto send = [&](const std::string& cmd, const std::string& config, bool signed_in, uint64_t now) {
+    ControlRpc rpc(&cfg, nullptr, nullptr);
+    RpcContext ctx;
+    ctx.transport = signed_in ? RpcTransport::SshExec : RpcTransport::PhysicalUsb;
+    ctx.authenticated = signed_in;
+    ctx.role = signed_in ? "admin" : "";
+    ctx.boot_window_active = !signed_in;
+    ctx.now_ms = now;
+    JsonValue resp;
+    EXPECT_TRUE(JsonValue::parse(rpc.handle_json("{\"cmd\":\"" + cmd + "\",\"config\":" + config + "}", ctx), resp));
+    return resp;
+  };
+  // Changing it needs a sign-in, and the PIN mode needs a PIN.
+  EXPECT_EQ(send("stage_config", "{\"live_view\":\"open\"}", false, 10).get_string("error"), std::string("live_view_needs_sign_in"));
+  EXPECT_EQ(send("provision", "{\"live_view\":\"open\"}", false, 10).get_string("error"), std::string("live_view_needs_sign_in"));
+  EXPECT_EQ(send("stage_config", "{\"live_view\":\"pin\"}", true, 10).get_string("error"), std::string("live_view_pin_missing"));
+  EXPECT_EQ(send("stage_config", "{\"live_view\":\"pin\",\"live_view_pin\":\"12a4\"}", true, 10).get_string("error"),
+            std::string("live_view_pin_4_to_8_digits"));
+  EXPECT_EQ(send("stage_config", "{\"live_view_pin_hash\":\"x\"}", true, 10).get_string("error"), std::string("internal_field_not_patchable"));
+  EXPECT_EQ(cfg.active().live_view_mode(), std::string("off"));
+
+  JsonValue ok = send("stage_config", "{\"live_view\":\"pin\",\"live_view_pin\":\"2580\"}", true, 20);
+  EXPECT_TRUE(ok.get_bool("ok"));
+  EXPECT_TRUE(cfg.confirm_config(ok.get_string("confirm_token"), err));
+  EXPECT_TRUE(cfg.verify_live_view_pin("2580"));
+  EXPECT_TRUE(!cfg.verify_live_view_pin("2581"));
+  EXPECT_TRUE(!cfg.verify_live_view_pin(""));
+
+  ConfigStore again(&kv, nullptr);  // kept over a restart; neither PIN nor hash is ever sent out
+  EXPECT_TRUE(again.load(30));
+  EXPECT_EQ(again.active().live_view_mode(), std::string("pin"));
+  EXPECT_TRUE(again.verify_live_view_pin("2580"));
+  const std::string info = send("info", "{}", true, 40).dump();
+  EXPECT_TRUE(info.find("\"live_view\":\"pin\"") != std::string::npos);
+  EXPECT_TRUE(info.find("live_view_pin_hash") == std::string::npos && info.find("2580") == std::string::npos);
+  (void)tok;
+  (void)reboot;
+}
+
+void test_live_view_pin_waits() {
+  uint32_t kept = 0;
+  auto load = [&]() { return kept; };
+  auto save = [&](uint32_t n) { kept = n; };
+  LiveViewLock lock;
+  lock.begin(load, save, 0);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_TRUE(lock.start_try(1000));
+    lock.finish_try(false, 1000);
+  }
+  EXPECT_EQ(lock.wait_seconds(1000), 0U);
+  EXPECT_TRUE(lock.start_try(1000));
+  lock.finish_try(false, 1000);  // the fifth
+  EXPECT_EQ(lock.wait_seconds(1000), 30U);
+  EXPECT_TRUE(!lock.start_try(30999));
+  EXPECT_TRUE(lock.start_try(31000));
+  lock.finish_try(false, 31000);
+  EXPECT_EQ(lock.wait_seconds(31000), 60U);
+
+  LiveViewLock restarted;  // the wait starts again, it does not vanish
+  restarted.begin(load, save, 0);
+  EXPECT_EQ(restarted.wait_seconds(0), 60U);
+  EXPECT_TRUE(restarted.start_try(60000));
+  LiveViewLock pulled;  // plug pulled while a try was being checked: it counted
+  pulled.begin(load, save, 0);
+  EXPECT_EQ(pulled.wait_seconds(0), 120U);
+
+  restarted.finish_try(true, 60000);
+  EXPECT_TRUE(restarted.unlocked());
+  EXPECT_EQ(kept, 0U);
+  restarted.lock();
+  EXPECT_TRUE(!restarted.unlocked());
+
+  kept = 4000000000U;  // never longer than an hour
+  LiveViewLock many;
+  many.begin(load, save, 0);
+  EXPECT_EQ(many.wait_seconds(0), 3600U);
+}
+
 int main() {
   test_crypto_and_ble_handshake();
   test_ble_fragmentation();
@@ -2155,6 +2248,8 @@ int main() {
   test_provision_contract();
   test_boot_button_power_up_guard();
   test_live_view_terminal();
+  test_live_view_is_locked_by_default();
+  test_live_view_pin_waits();
   test_full_log_starts_over_without_overwriting();
   test_serial_rx_backpressure_and_drop_counters();
   test_ssh_keepalive_userauth_bounds_and_framing();

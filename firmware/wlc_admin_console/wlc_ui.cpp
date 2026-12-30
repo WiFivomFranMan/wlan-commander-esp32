@@ -9,6 +9,7 @@
 
 #include "wlc_ui.h"
 #include "src/boards/wlc_board.h"
+#include "wlc_live_lock.h"
 #include "wlc_ui_live.h"
 #include "wlc_usb_s3.h"
 
@@ -913,12 +914,16 @@ lv_obj_t* g_sub_title = nullptr;
 lv_obj_t* g_sub_body = nullptr;
 void (*g_sub_refresh)() = nullptr;
 
+extern lv_obj_t* g_pin_text;
+
 void close_sub(lv_event_t* = nullptr) {
+  g_pin_text = nullptr;
   g_sub_refresh = nullptr;
   show(g_sub, false);
 }
 
 lv_obj_t* open_sub(const char* title) {
+  g_pin_text = nullptr;
   lv_obj_clean(g_sub_body);
   set_text(g_sub_title, title);
   g_sub_refresh = nullptr;
@@ -1260,9 +1265,149 @@ void on_port_card(lv_event_t* e) {
   open_port_editor((size_t)(uintptr_t)lv_event_get_user_data(e));
 }
 
+// ----- The live view's PIN -----
+wlc::LiveViewLock g_live_lock;
+std::string g_live_mode;            // as last seen in the settings
+std::string g_pin;                  // digits typed so far
+std::string g_pin_port;             // opens when the PIN is right
+lv_obj_t* g_pin_text = nullptr;
+volatile int g_pin_result = 0;      // 0 nothing, 1 checking, 2 right, 3 wrong
+bool g_pin_was_wrong = false;
+uint32_t g_dark_since = 0;
+constexpr uint32_t kForgetAfterDarkMs = 10 * 60 * 1000;
+
+void pin_wipe() {
+  std::fill(g_pin.begin(), g_pin.end(), '0');
+  g_pin.clear();
+}
+
+void refresh_pin() {
+  if (!g_pin_text) return;
+  char buf[80];
+  if (const uint32_t wait = g_live_lock.wait_seconds(wlc::monotonic_ms())) {
+    snprintf(buf, sizeof(buf), "Too many wrong PINs. Wait %lu:%02lu.", (unsigned long)(wait / 60), (unsigned long)(wait % 60));
+    set_text(g_pin_text, buf);
+  } else if (g_pin_result == 1) {
+    set_text(g_pin_text, "Checking...");
+  } else {
+    set_text(g_pin_text, !g_pin.empty()    ? std::string(g_pin.size(), '*')
+                         : g_pin_was_wrong ? std::string("Wrong PIN. Try again.")
+                                           : std::string("Enter the PIN of the live view."));
+  }
+}
+
+void on_pin_key(lv_event_t* e) {
+  lv_obj_t* m = (lv_obj_t*)lv_event_get_target(e);
+  const uint32_t id = lv_buttonmatrix_get_selected_button(m);
+  const char* key = id == LV_BUTTONMATRIX_BUTTON_NONE ? nullptr : lv_buttonmatrix_get_button_text(m, id);
+  if (!key || g_pin_result == 1) return;
+  if (key[0] >= '0' && key[0] <= '9') {
+    if (g_pin.size() < 8) g_pin += key[0];
+  } else if (!strcmp(key, LV_SYMBOL_BACKSPACE)) {
+    if (!g_pin.empty()) g_pin.pop_back();
+  } else if (g_pin.size() >= 4 && g_live_lock.start_try(wlc::monotonic_ms())) {
+    // The check takes a while on purpose, so it must not hold up the serial ports.
+    g_pin_result = 1;
+    auto* pin = new std::string(g_pin);
+    pin_wipe();
+    if (xTaskCreate([](void* p) {
+          auto* pin = static_cast<std::string*>(p);
+          const bool right = g_actions.check_live_pin && g_actions.check_live_pin(*pin);
+          std::fill(pin->begin(), pin->end(), '0');
+          delete pin;
+          g_pin_result = right ? 2 : 3;
+          vTaskDelete(nullptr);
+        }, "wlc_pin", 6144, pin, 1, nullptr) != pdPASS) {
+      delete pin;
+      g_pin_result = 3;
+    }
+  }
+  refresh_pin();
+}
+
+void open_pin_page(const std::string& port) {
+  static const char* const keys[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
+                                     LV_SYMBOL_BACKSPACE, "0", LV_SYMBOL_OK, ""};
+  pin_wipe();
+  g_pin_was_wrong = false;
+  g_pin_port = port;
+  lv_obj_t* b = open_sub("Live view");
+  g_pin_text = make_label(b, &lv_font_montserrat_20, kText, "");
+  lv_obj_t* m = lv_buttonmatrix_create(b);
+  lv_buttonmatrix_set_map(m, keys);
+  lv_obj_set_size(m, lv_pct(100), 180);
+  lv_obj_set_style_text_font(m, &lv_font_montserrat_20, 0);
+  lv_obj_set_style_pad_all(m, 0, 0);
+  lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(m, 0, 0);
+  lv_obj_set_style_bg_color(m, kPanel, LV_PART_ITEMS);
+  lv_obj_set_style_text_color(m, kText, LV_PART_ITEMS);
+  lv_obj_add_event_cb(m, on_pin_key, LV_EVENT_VALUE_CHANGED, nullptr);
+  refresh_pin();
+  g_sub_refresh = refresh_pin;
+}
+
+void request_live(const std::string& port) {
+  if (g_last.live_view == "open" || (g_last.live_view == "pin" && g_live_lock.unlocked())) {
+    wlc::ui::live_open(port);
+  } else if (g_last.live_view == "pin") {
+    open_pin_page(port);
+  } else {
+    toast("The live view is off. Its owner can switch it on after signing in.");
+  }
+}
+
+// Every pass: the answer of the PIN check, and what must be closed or forgotten.
+void poll_live_lock(uint32_t now) {
+  if (g_pin_result >= 2) {
+    const bool right = g_pin_result == 2;
+    g_pin_result = 0;
+    g_live_lock.finish_try(right, wlc::monotonic_ms());
+    if (right && g_last.live_view == "pin") {
+      close_sub();
+      wlc::ui::live_open(g_pin_port);
+    } else {
+      g_pin_was_wrong = !right;  // said above the keys: a message at the bottom would cover some
+      refresh_pin();
+    }
+  }
+  if (g_screen != ScreenState::Off) {
+    g_dark_since = 0;
+    return;
+  }
+  if (!g_dark_since) {
+    g_dark_since = std::max<uint32_t>(1, now);
+    if (g_live_mode == "pin") {
+      g_live_lock.lock();
+      wlc::ui::live_close();
+    }
+  } else if (g_dark_since != UINT32_MAX && now - g_dark_since >= kForgetAfterDarkMs) {
+    g_dark_since = UINT32_MAX;
+    wlc::ui::live_forget();
+  }
+}
+
+// Once a second, with the settings of the board.
+void sync_live(const wlc::ui::Snapshot& s) {
+  if (s.live_view != g_live_mode) {
+    g_live_mode = s.live_view;
+    g_live_lock.lock();
+    wlc::ui::live_close();
+    wlc::ui::live_forget();
+    wlc::ui::live_keep(g_live_mode != "off");
+  }
+  static std::vector<std::string> online;
+  std::vector<std::string> next;
+  for (const auto& p : s.ports) if (p.online) next.push_back(p.path);
+  for (const auto& path : online) {
+    if (std::find(next.begin(), next.end(), path) == next.end()) wlc::ui::live_forget_port(path);
+  }
+  online = next;
+}
+
 void on_port_live(lv_event_t* e) {
   const size_t idx = (size_t)(uintptr_t)lv_event_get_user_data(e);
-  if (idx < g_last.ports.size()) wlc::ui::live_open(g_last.ports[idx].path);
+  if (idx < g_last.ports.size()) request_live(g_last.ports[idx].path);
 }
 
 lv_obj_t* make_port_card(lv_obj_t* parent, PortCard& pc, size_t idx) {
@@ -1939,6 +2084,21 @@ void begin(const Actions& actions) {
   lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(indev, touch_cb);
 
+  g_live_lock.begin(
+      []() -> uint32_t {
+        Preferences p;
+        if (!p.begin("wlc_ui", true)) return 0;
+        const uint32_t n = p.getULong("pinbad", 0);
+        p.end();
+        return n;
+      },
+      [](uint32_t n) {
+        Preferences p;
+        if (!p.begin("wlc_ui", false)) return;
+        p.putULong("pinbad", n);
+        p.end();
+      },
+      monotonic_ms());
   build_ui();
   lv_refr_now(g_disp);  // no flash of an empty panel: light it when there is a picture
   set_backlight(bright_on());
@@ -1987,6 +2147,7 @@ void poll() {
 
   // Stay awake while something needs the user's eyes.
   const bool finding = poll_find_me(now);
+  poll_live_lock(now);
   wlc::ui::live_poll(g_screen != ScreenState::Off);
 
   // The side button wakes the screen, or switches it off.
@@ -2008,7 +2169,8 @@ void poll() {
   }
 
   // On the charger the live view stays lit; on the battery it goes dark like everything else.
-  const bool watching = live_is_open() && g_bat.external_power && !g_side_dark;
+  // Behind a PIN it always goes dark: that is what locks it again.
+  const bool watching = live_is_open() && g_live_mode == "open" && g_bat.external_power && !g_side_dark;
   const bool busy = finding || watching || g_qr_open || g_last.pending_confirm || g_boot_waiting;
   if (busy) g_last_activity_ms = now;
   if (g_side_dark && now - g_last_activity_ms < g_off_after_ms) g_side_dark = false;
@@ -2092,6 +2254,12 @@ bool debug_line(const std::string& line, const std::function<void(const std::str
     reply("WLCEND");
     return true;
   }
+  if (line == "WLCDARK") {
+    g_last_activity_ms = millis() - g_off_after_ms;
+    g_side_dark = true;
+    reply("WLCOK");
+    return true;
+  }
   if (sscanf(line.c_str(), "WLCTAP %d %d", &x, &y) == 2) {
     g_fake = {x, y, x, y, millis(), 80};
     g_fake_active = true;
@@ -2130,6 +2298,7 @@ void update(const Snapshot& s) {
 #endif
   if (!g_disp) return;
   g_last = s;
+  sync_live(s);
   char buf[240];
 
   // Status bar

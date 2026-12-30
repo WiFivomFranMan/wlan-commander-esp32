@@ -26,6 +26,9 @@ void live_close();
 bool live_is_open();
 void live_set_title(const std::string& settings);  // for example "9600 8N1"
 const std::string& live_port();
+void live_forget();                           // forgets the text of every port
+void live_forget_port(const std::string& port);
+void live_keep(bool on);                      // off: nothing is kept, and what was kept is forgotten
 void live_poll(bool visible);
 
 }  // namespace ui

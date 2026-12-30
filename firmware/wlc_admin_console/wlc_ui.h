@@ -79,6 +79,7 @@ struct Snapshot {
   uint16_t ssh_port = 22;
   bool usb_connected = false;       // a USB host has the device enumerated
   std::string fw_version;
+  std::string live_view = "off";    // off | pin | open
 };
 
 // Low-risk actions the screen may trigger.
@@ -92,6 +93,7 @@ struct Actions {
   std::function<bool()> rollback;  // undo any pending change
   std::function<bool(const std::string& path, uint32_t baud, uint8_t bits, char parity, uint8_t stop)> port_live;
   std::function<void()> reboot;
+  std::function<bool(const std::string& pin)> check_live_pin;  // slow: called from a task of its own
 };
 
 #if WLC_HAS_UI

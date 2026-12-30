@@ -86,6 +86,7 @@ JsonValue DeviceConfig::to_json(bool redact_secrets) const {
   j.set("stealth_led", JsonValue::make_bool(stealth_led));
   j.set("ble_long_range", JsonValue::make_bool(ble_long_range));
   j.set("uart1_hw_flow", JsonValue::make_bool(uart1_hw_flow));
+  j.set("live_view", JsonValue::make_string(redact_secrets ? live_view_mode() : live_view));
   j.set("default_port", JsonValue::make_string(default_port));
 
   JsonValue keys_arr = JsonValue::make_array();
@@ -111,12 +112,14 @@ JsonValue DeviceConfig::to_json(bool redact_secrets) const {
   if (redact_secrets) {
     j.set("admin_password_set", JsonValue::make_bool(!admin_pw_hash.empty()));
     j.set("smarthands_password_set", JsonValue::make_bool(!smarthands_pw_hash.empty()));
+    j.set("live_view_pin_set", JsonValue::make_bool(!live_view_pin_hash.empty()));
     j.set("ap_psk_set", JsonValue::make_bool(!ap_psk.empty()));
     j.set("sta_psk_set", JsonValue::make_bool(!sta_psk.empty()));
     j.set("mesh_key_set", JsonValue::make_bool(!mesh_key_hex.empty()));
   } else {
     j.set("admin_pw_hash", JsonValue::make_string(admin_pw_hash));
     j.set("smarthands_pw_hash", JsonValue::make_string(smarthands_pw_hash));
+    j.set("live_view_pin_hash", JsonValue::make_string(live_view_pin_hash));
     j.set("ap_psk", JsonValue::make_string(ap_psk));
     j.set("sta_psk", JsonValue::make_string(sta_psk));
     j.set("eap_password", JsonValue::make_string(eap_password));
@@ -149,7 +152,8 @@ bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, b
   }
 
   if (!allow_internal) {
-    if (patch.get("provisioned") || patch.get("admin_pw_hash") || patch.get("smarthands_pw_hash")) {
+    if (patch.get("provisioned") || patch.get("admin_pw_hash") || patch.get("smarthands_pw_hash") ||
+        patch.get("live_view_pin_hash")) {
       error_out = "internal_field_not_patchable";
       return false;
     }
@@ -241,6 +245,30 @@ bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, b
   }
   if (const auto* v = patch.get("smarthands_pw_hash")) {
     if (v->is_string()) smarthands_pw_hash = v->str_val;
+  }
+  if (const auto* v = patch.get("live_view_pin_hash")) {
+    if (v->is_string()) live_view_pin_hash = v->str_val;
+  }
+  if (const auto* v = patch.get("live_view_pin")) {
+    const std::string pin = v->is_string() ? v->str_val : "x";
+    const bool digits = std::all_of(pin.begin(), pin.end(), [](unsigned char c) { return std::isdigit(c); });
+    if (!digits || (!pin.empty() && (pin.size() < 4 || pin.size() > 8))) {
+      error_out = "live_view_pin_4_to_8_digits";
+      return false;
+    }
+    live_view_pin_hash = pin.empty() ? "" : hash_password_pbkdf2(pin);
+    if (!pin.empty() && live_view_pin_hash.empty()) {
+      error_out = "pbkdf2_hash_failed";
+      return false;
+    }
+  }
+  if (const auto* v = patch.get("live_view")) {
+    const std::string mode = v->is_string() ? v->str_val : "?";
+    if (mode != "off" && mode != "pin" && mode != "open" && !(allow_internal && mode.empty())) {
+      error_out = "invalid_live_view";
+      return false;
+    }
+    live_view = mode;
   }
   if (const auto* v = patch.get("smarthands_password")) {
     if (!v->is_string()) {
@@ -396,6 +424,10 @@ bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, b
 }
 
 bool DeviceConfig::validate(std::string& error_out) const {
+  if (live_view == "pin" && live_view_pin_hash.empty()) {
+    error_out = "live_view_pin_missing";
+    return false;
+  }
   if (!is_valid_mode(deployment_mode)) {
     error_out = "invalid_deployment_mode";
     return false;
@@ -927,6 +959,15 @@ bool ConfigStore::factory_wipe_all(uint64_t now_ms) {
   }
   kp.clear();
   return true;
+}
+
+bool ConfigStore::verify_live_view_pin(const std::string& pin) const {
+  std::string hash;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    hash = cfg_active_.live_view_pin_hash;
+  }
+  return !hash.empty() && verify_password_pbkdf2(pin, hash);
 }
 
 bool ConfigStore::verify_password_for_user(const std::string& username, const std::string& password, std::string& resolved_role) const {

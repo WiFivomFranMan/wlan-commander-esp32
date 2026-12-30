@@ -29,8 +29,8 @@
 
 using namespace wlc;
 
-#if WLC_HAS_UI
-// LVGL draws and answers taps in loop(). Measured: 7.3 of the usual 8 KB after a few pages.
+#if WLC_TARGET_S3
+// Measured in loop(): 8.0 KB during the first setup, 8.2 KB with a screen. The core gives 8 KB.
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 #endif
 
@@ -159,6 +159,7 @@ void update_ui(uint64_t now_ms) {
   snap.ssh_port = c.ssh_port;
   snap.usb_connected = g_usb_s3.ncm_link_up();
   snap.fw_version = WLC_FW_VERSION;
+  snap.live_view = c.live_view_mode();
   for (const auto& p : g_mux.list_ports()) {
     ui::PortRow row;
     row.path = p.path;
@@ -245,6 +246,11 @@ void handle_usb_ctl_line(const std::string& raw_line, std::function<void(const s
       load_rows = 0;
       vTaskDelete(nullptr);
     }, "wlc_load", 4096, nullptr, prio, nullptr, core);
+    return;
+  }
+  if (line == "WLCRESTART") {
+    reply_fn("WLCOK");
+    g_pending_reboot_at_ms = monotonic_ms() + 300;
     return;
   }
   if (line.rfind("WLCNAME ", 0) == 0) {
@@ -513,6 +519,7 @@ void setup() {
       ui_rollback,
       ui_port_live,
       []() { g_pending_reboot_at_ms = monotonic_ms() + 800; },
+      [](const std::string& pin) { return g_cfg.verify_live_view_pin(pin); },
 #endif
   });
   heap_log("screen", true);

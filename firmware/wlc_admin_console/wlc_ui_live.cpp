@@ -36,6 +36,7 @@ constexpr uint32_t kColours[16] = {0x000000, 0xE05050, 0x4CC764, 0xD0A020, 0x5C9
 std::mutex g_mu;  // guards the terminals: bytes arrive on other tasks
 std::map<std::string, std::unique_ptr<Terminal>> g_terms;
 int g_cols = 80, g_rows = 24;
+bool g_keep = false;  // until the settings are known
 
 lv_obj_t* g_page = nullptr;
 lv_obj_t* g_title = nullptr;
@@ -150,6 +151,7 @@ lv_obj_t* bar_button(const char* text, int width) {
 
 void live_feed(const std::string& port, const uint8_t* data, size_t len) {
   std::lock_guard<std::mutex> lock(g_mu);
+  if (!g_keep) return;
   if (Terminal* t = term(port)) t->feed(data, len);
 }
 
@@ -217,6 +219,27 @@ void live_close() {
 bool live_is_open() { return g_page && !lv_obj_has_flag(g_page, LV_OBJ_FLAG_HIDDEN); }
 
 const std::string& live_port() { return g_port; }
+
+void live_forget() {
+  std::lock_guard<std::mutex> lock(g_mu);
+  for (auto& t : g_terms) t.second->clear();
+  g_back = 0;
+  g_redraw = true;
+}
+
+void live_forget_port(const std::string& port) {
+  std::lock_guard<std::mutex> lock(g_mu);
+  auto it = g_terms.find(port);
+  if (it == g_terms.end()) return;
+  it->second->clear();
+  g_redraw = true;
+}
+
+void live_keep(bool on) {
+  if (!on) live_forget();
+  std::lock_guard<std::mutex> lock(g_mu);
+  g_keep = on;
+}
 
 void live_set_title(const std::string& settings) { g_settings = settings; }
 

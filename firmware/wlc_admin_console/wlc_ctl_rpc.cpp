@@ -144,6 +144,10 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     }
     const JsonValue* cfg_obj = req.get("config");
     if (!cfg_obj) cfg_obj = &req;  // allow flat or nested {"cmd":"provision","config":{...}}
+    // This setting is only changed after a sign-in. It is no protection against somebody with BOOT and a cable.
+    if (!unprovisioned && !ctx.authenticated && (cfg_obj->get("live_view") || cfg_obj->get("live_view_pin"))) {
+      return error_resp("live_view_needs_sign_in").dump();
+    }
     std::string err;
     if (!cfg_->provision(*cfg_obj, err)) {
       return error_resp(err).dump();
@@ -175,6 +179,10 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     const JsonValue* cfg_obj = req.get("config");
     if (!cfg_obj || !cfg_obj->is_object()) {
       return error_resp("missing_config_object").dump();
+    }
+    // This setting is only changed after a sign-in. It is no protection against somebody with BOOT and a cable.
+    if (!unprovisioned && !ctx.authenticated && (cfg_obj->get("live_view") || cfg_obj->get("live_view_pin"))) {
+      return error_resp("live_view_needs_sign_in").dump();
     }
     std::string token, err;
     bool needs_reboot = false;

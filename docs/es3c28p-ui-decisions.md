@@ -38,7 +38,13 @@ All changes go through `ConfigStore::stage_config`, the same commit-confirm path
 
 ## Live view
 
-A live view of each port exists. It has no PIN: anybody at the screen can read the last 400 lines.
+The live view shows the last 400 lines of a port. The setting `live_view` is `off`, `pin` or `open`:
+
+- A board that is set up starts with `off`. A board that is not set up yet shows it to everybody.
+- It is changed after a sign-in (Bluetooth, SSH).
+- It keeps people at the screen from reading along. It does not protect against somebody who can press BOOT and connect a cable: they can read the log on the board, or add a login key of their own.
+- `pin`: 4 to 8 digits (`live_view_pin`), kept only as a hash. After five wrong tries the board waits 30 seconds, then twice as long each time, up to an hour. A restart does not end the wait.
+- The view locks again when the screen goes dark. The text is forgotten when the port goes away, when the setting changes, and after the screen was dark for ten minutes. With `off` nothing is kept.
 
 ## Not built yet
 

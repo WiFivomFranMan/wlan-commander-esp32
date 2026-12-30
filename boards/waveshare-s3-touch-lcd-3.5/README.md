@@ -62,7 +62,7 @@ This needs `lvgl@9.5.0` in addition to the libraries of the [S3 console](../../f
 
 **Not tried:** Bluetooth with the app, SSH, Wi-Fi, a real serial cable or MAX3232, sound, the PWR button, turning the screen, updating over an older version.
 
-**Who can read the live view:** anybody at the screen can read the last 400 lines of each serial port, without signing in, also when only keys are allowed over the network. The lines are gone after a restart; the log on the board stays.
+**Who can read the live view:** on a board that is set up it is off at first. The setting `live_view` is `off`, `pin` (4 to 8 digits) or `open`, and is changed after a sign-in, over SSH or Bluetooth with `stage_config`. The apps have no switch for it yet. It keeps people at the screen from reading along. It does not protect against somebody who can press BOOT and connect a cable: they can read the log on the board, or add a login key of their own. On a board that is not set up, anybody at the screen can read the last 400 lines of each serial port. The lines are gone after a restart; the log on the board stays.
 
 **Known problems:**
 
