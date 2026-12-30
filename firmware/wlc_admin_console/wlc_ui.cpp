@@ -1240,7 +1240,7 @@ void on_web_qr(lv_event_t*) {
 }
 
 void on_setup_link(lv_event_t*) {
-  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nDo only step 2: Provision.");
+  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nStep 2: Set up the board.");
 }
 
 void on_keep(lv_event_t*) {
@@ -1806,7 +1806,7 @@ void refresh_setup() {
              "Not set up yet.\n"
              "1. Connect USB-C to a computer.\n"
              "2. Open the setup page in Chrome or Edge.\n"
-             "3. Do only step 2 there: Provision.\n"
+             "3. There: step 2, Set up the board.\n"
              "4. Come back here for the pairing code.");
   }
 }
