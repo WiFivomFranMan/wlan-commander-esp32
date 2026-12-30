@@ -81,12 +81,12 @@ void close_sock(int fd) {
   }
 }
 
-// Half-close, then drain briefly before close(): closing a socket that still has
-// unread bytes makes the stack send a RST instead of a FIN, and the peer reports
-// "Connection reset" in place of a clean end of session.
+// Reads for a moment until the client has closed its side, then closes. Closing a socket that still
+// has unread bytes sends a RST instead of a FIN, and the client reports "Connection reset" in place
+// of a clean end of session. This closes without shutdown() on purpose. It was tried on a board with
+// several sessions; keep it that way.
 void graceful_close_sock(int fd) {
   if (fd < 0) return;
-  ::shutdown(fd, SHUT_WR);
   const uint64_t deadline = monotonic_ms() + 500;
   uint8_t scratch[256];
   while (monotonic_ms() < deadline) {

@@ -70,7 +70,7 @@ Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [bo
 
 **State:** Beta (`2026.12.19+dev0004`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0004/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
 
-The source here is newer than that version. It has run on the [Waveshare board with a screen](../../boards/waveshare-s3-touch-lcd-3.5/README.md), and not yet on a board without one. The real-hardware list below is for the released version and older ones.
+The source here is newer than that version. It has run on the [Waveshare board with a screen](../../boards/waveshare-s3-touch-lcd-3.5/README.md) and on an ESP32-S3 N16R8 without one. The real-hardware list below is for the released version and older ones.
 
 *(An open branch, `feature/console-auto-baud`, contains work-in-progress serial line-speed detection and is not merged or reviewed.)*
 

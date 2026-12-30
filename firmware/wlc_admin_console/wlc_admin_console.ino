@@ -441,9 +441,9 @@ void poll_boot_button(uint64_t now_ms) {
 }  // namespace
 
 void setup() {
-#if WLC_HAS_UI
-  // Screen builds: ordinary allocations over 256 bytes go to PSRAM first, so
-  // internal RAM stays free for Bluetooth, USB and display DMA.
+#if WLC_TARGET_S3
+  // Ordinary allocations over 256 bytes go to PSRAM first, so internal RAM stays free for
+  // Bluetooth, Wi-Fi, USB, several SSH sessions and display DMA.
   heap_caps_malloc_extmem_enable(256);
 #endif
 #if WLC_SCREEN_DEBUG
