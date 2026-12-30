@@ -1670,6 +1670,51 @@ void test_internal_config_fields_patch_boundary() {
   EXPECT_TRUE(reloaded.verify_password_for_user("admin", "AdminPass123!", role));
 }
 
+void test_rx_listener_is_finished_when_removed() {
+  std::cout << "[TEST] SerialMux: a removed RX listener is finished and gets nothing more..." << std::endl;
+  SerialMux mux(nullptr);
+  std::atomic<bool> inside{false}, go_on{false}, finished{false};
+  std::atomic<int> calls{0};
+  const uint8_t text[] = {'a', 'b', 'c'};
+  int id = mux.add_rx_listener([&](const std::string&, const uint8_t*, size_t) {
+    calls++;
+    inside = true;
+    while (!go_on) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    finished = true;
+  });
+  std::thread text_arrives([&]() { mux.ingest_rx("/dev/ttyS1", text, sizeof(text)); });
+  while (!inside) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  std::thread release([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    go_on = true;
+  });
+  mux.remove_rx_listener(id);
+  EXPECT_TRUE(finished.load());
+  release.join();
+  text_arrives.join();
+  mux.ingest_rx("/dev/ttyS1", text, sizeof(text));
+  EXPECT_EQ(calls.load(), 1);
+  mux.remove_rx_listener(id);  // a second time does nothing
+
+  // Listeners come and go while text arrives; each one keeps its text in memory of its own.
+  std::atomic<bool> stop{false};
+  std::thread feeder([&]() { while (!stop) mux.ingest_rx("/dev/ttyS1", text, sizeof(text)); });
+  size_t heard = 0;
+  for (int i = 0; i < 300; ++i) {
+    auto own = std::make_unique<std::string>();
+    int one = mux.add_rx_listener([p = own.get()](const std::string&, const uint8_t* d, size_t n) {
+      p->append(reinterpret_cast<const char*>(d), n);
+    });
+    std::this_thread::sleep_for(std::chrono::microseconds(50));
+    mux.remove_rx_listener(one);
+    heard += own->size();
+  }
+  stop = true;
+  feeder.join();
+  EXPECT_TRUE(heard > 0);
+}
+
 void test_multitask_lock_hierarchy_and_concurrency() {
   std::cout << "[TEST] Multi-task FlightRecorder / LoginRateLimiter / ConfigStore synchronization & lock hierarchy..." << std::endl;
   crypto_init();
@@ -2254,6 +2299,7 @@ int main() {
   test_serial_rx_backpressure_and_drop_counters();
   test_ssh_keepalive_userauth_bounds_and_framing();
   test_internal_config_fields_patch_boundary();
+  test_rx_listener_is_finished_when_removed();
   test_multitask_lock_hierarchy_and_concurrency();
   test_rate_limiter_eviction_and_ble_verify_reset();
   test_nvs_size_guard_preserves_existing_settings();

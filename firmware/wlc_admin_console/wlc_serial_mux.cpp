@@ -224,7 +224,7 @@ bool SerialMux::send_break(const std::string& path, uint32_t duration_ms) {
 
 void SerialMux::ingest_rx(const std::string& path, const uint8_t* data, size_t len, uint32_t framing_errors) {
   if (!data || len == 0) return;
-  std::vector<SerialRxCallback> cbs;
+  std::vector<std::shared_ptr<RxListener>> to_call;
   {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = ports_.find(path);
@@ -233,15 +233,22 @@ void SerialMux::ingest_rx(const std::string& path, const uint8_t* data, size_t l
       it->second.autobaud_scorer.observe(it->second.info.baud, data, len, framing_errors);
       it->second.info.suggested_baud = it->second.autobaud_scorer.best_baud(it->second.info.baud);
     }
-    cbs.reserve(listeners_.size());
-    for (const auto& kv : listeners_) cbs.push_back(kv.second);
+    to_call.reserve(listeners_.size());
+    for (const auto& kv : listeners_) to_call.push_back(kv.second);
   }
 
   if (flight_log_) {
     flight_log_->record(path, data, len, monotonic_ms());
   }
-  for (const auto& cb : cbs) {
-    if (cb) cb(path, data, len);
+  for (const auto& l : to_call) {
+    {
+      std::lock_guard<std::mutex> lk(l->mu);
+      if (l->removed) continue;
+      l->running++;
+    }
+    if (l->cb) l->cb(path, data, len);
+    std::lock_guard<std::mutex> lk(l->mu);
+    if (--l->running == 0) l->ended.notify_all();
   }
 }
 
@@ -282,15 +289,25 @@ void SerialMux::poll_all() {
 }
 
 int SerialMux::add_rx_listener(SerialRxCallback cb) {
+  auto l = std::make_shared<RxListener>(std::move(cb));
   std::lock_guard<std::mutex> lk(mu_);
   int id = next_listener_id_++;
-  listeners_[id] = std::move(cb);
+  listeners_[id] = std::move(l);
   return id;
 }
 
 void SerialMux::remove_rx_listener(int id) {
-  std::lock_guard<std::mutex> lk(mu_);
-  listeners_.erase(id);
+  std::shared_ptr<RxListener> l;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = listeners_.find(id);
+    if (it == listeners_.end()) return;
+    l = std::move(it->second);
+    listeners_.erase(it);
+  }
+  std::unique_lock<std::mutex> lk(l->mu);
+  l->removed = true;
+  l->ended.wait(lk, [&]() { return l->running == 0; });
 }
 
 size_t SerialMux::online_port_count() const {

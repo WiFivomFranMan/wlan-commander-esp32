@@ -79,7 +79,7 @@ The source here is newer than that version. It has run on the [Waveshare board w
   - Wired USB-C (`device_composite` CDC-NCM), SSH at `198.18.42.1` from a computer.
   - Rescue SoftAP hotspot, SSH at `192.168.4.1` from a computer.
   - Boot-button power-up hold guard (`WLC_BOOT_HELD_AT_POWERUP`) and `prov=0/1` status reporting.
-- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,273/1,273 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
+- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,276/1,276 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
 - **Never tried on real hardware:**
   - iPhone and iPad app connection against a physical console board.
   - Joining an existing 2.4 GHz Wi-Fi LAN (`lan_oob`) and 802.1X EAP authentication.

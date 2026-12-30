@@ -10,9 +10,11 @@
 #include "wlc_flight_recorder.h"
 #include "wlc_platform.h"
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -92,12 +94,23 @@ class SerialMux {
   void poll_all();
 
   int add_rx_listener(SerialRxCallback cb);
+  // Waits until a call to this listener has ended; after it returns there is none. So never call it
+  // from the listener itself, or with a lock held that the listener takes.
   void remove_rx_listener(int id);
 
   size_t online_port_count() const;
   std::string resolve_port_or_default(const std::string& requested, const std::string& default_port) const;
 
  private:
+  struct RxListener {
+    explicit RxListener(SerialRxCallback c) : cb(std::move(c)) {}
+    SerialRxCallback cb;
+    std::mutex mu;  // guards the two below; never held while cb runs
+    std::condition_variable ended;
+    int running = 0;
+    bool removed = false;
+  };
+
   struct PortSlot {
     SerialPortInfo info;
     WlcSerialPortBackend* backend = nullptr;
@@ -106,7 +119,7 @@ class SerialMux {
 
   mutable std::mutex mu_;
   std::map<std::string, PortSlot> ports_;
-  std::map<int, SerialRxCallback> listeners_;
+  std::map<int, std::shared_ptr<RxListener>> listeners_;
   int next_listener_id_ = 1;
   FlightRecorder* flight_log_ = nullptr;
 };
