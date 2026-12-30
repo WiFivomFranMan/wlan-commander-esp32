@@ -62,7 +62,7 @@ This needs `lvgl@9.5.0` in addition to the libraries of the [S3 console](../../f
 
 **Not tried:** Bluetooth with the app, SSH, Wi-Fi, a real serial cable or MAX3232, sound, the PWR button, turning the screen, updating over an older version.
 
-**Screen lock:** a board that is set up locks its screen. Locked, it shows only the board's name, whether it works, and Unlock. With the PIN (4 to 8 digits) everything works, also the live view of the serial ports. It locks when the screen goes dark, after a restart, with the Lock button, and when the PIN changes. The setup page asks for the PIN. The setting is `screen_lock` (`pin` or `none`) and `screen_pin`.
+**Screen lock** (in work, so far only checked with a simulation of the screen): a board that is set up locks its screen. Locked, it shows only the board's name, whether it works, and Unlock. With the PIN (4 to 8 digits) everything works, also the live view of the serial ports. It locks when the screen goes dark, after a restart, with the Lock button, and when the PIN changes. The setup page asks for the PIN. The setting is `screen_lock` (`pin` or `none`) and `screen_pin`.
 
 - **No PIN set yet**, for example after an update: the screen stays locked. Sign in with SSH as the owner, press Ctrl-] and then v.
 - **PIN forgotten:** the same way.

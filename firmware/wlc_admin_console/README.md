@@ -2,6 +2,8 @@
 
 Out-of-band (OOB) serial console server, USB-C multi-cable multiplexer, Bluetooth LE 5.0 / Wi-Fi / 802.1X / ESP-NOW mesh bridge, and crash-cart HID KVM firmware for **ESP32-S3 N16R8**. It is a serial console server for switches, routers and servers — not a Wi-Fi packet sniffer.
 
+> **This source is ahead of the released firmware.** Released is [`2026.12.19+dev0006`](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/s3-console-2026.12.19-dev0006), built from commit `86a0cab`. In work here, and **not in the released firmware yet**: the web page over HTTPS, the lock of the screen, the item `v` in the SSH menu, and changes to USB console cables, the USB network and the use of memory. [What was tried with it](#in-work-not-released) is listed below. To install a board, use the released firmware.
+
 ## What it does
 
 - **RF-silent unprovisioned boot:** unprovisioned boards keep Wi-Fi completely off (no open SoftAP, no SSH, no web page). Only physical USB control (`WLCINFO?` / `WLC_CTL <json>`) and authenticated BLE discovery run until provisioned.
@@ -74,20 +76,22 @@ Press **Ctrl-]**, then one key:
 |---|---|
 | `1` to `9` | Switch to that port. The welcome lines name the ports |
 | `b` | Send a break of 250 ms |
-| `l` | Show the end of the log. Only for the owner |
+| `l` | Show the end of the log |
 | `i` | Blink the light for 10 seconds |
-| `v` | Lock of the board's screen: a new PIN, or no lock. Only on boards with a screen, and only for the owner |
+| `v` | In work: lock of the board's screen: a new PIN, or no lock. Only on boards with a screen, and only for the owner |
 | `q` | End the session |
 | Ctrl-] again | Send Ctrl-] itself to the equipment |
 
-## The web page
+## The web page (in work)
+
+The released firmware has an older, plain page without encryption. This describes the new one.
 
 `https://` and the board's address: `198.18.42.1` over USB, `192.168.4.1` on its own hotspot, or its address on your Wi-Fi. It needs an admin password or a helper PIN, so it is only there with the security level `gobag_rescue` and `web_console_enabled`. It loads nothing from the internet. The ESP32-C5 build has no web page: its program memory is too small for it.
 
 - **Ports** are tabs. You type straight into the terminal; colours and cursor keys work, also on a phone.
 - **Speed** shows what the port really uses. A change holds until the board restarts, or for good.
 - **Settings**, for the owner: the lock of the screen, the name, speeds after a restart, passwords. They are kept at once and do not cut a connection. A change of the Wi-Fi or the USB mode is not offered here.
-- **A helper** uses the ports, and sees neither settings nor log.
+- **A helper** uses the ports.
 
 **Your browser warns you the first time.** The board makes its certificate itself, because no public authority gives one to a board without a public address. The connection is encrypted all the same. To be sure that it is your board, compare the SHA-256 fingerprint in the browser's certificate view with the one the board tells:
 
@@ -100,7 +104,7 @@ Up to three pages can be open at once. After changing a file below `web/`, run `
 
 ## State and what was tested on real hardware
 
-**State:** Beta (`2026.12.19+dev0006`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0006/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
+**State:** Beta (`2026.12.19+dev0006`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0006/`, and `releases.json` under `esp32-s3-console`), and as a [GitHub release](https://github.com/WiFivomFranMan/wlan-commander-esp32/releases/tag/s3-console-2026.12.19-dev0006) with its source archive.
 
 It is built from commit `86a0cab`. There is no released firmware for boards with a screen.
 
@@ -113,15 +117,21 @@ It is built from commit `86a0cab`. There is no released firmware for boards with
   - The Android app over the hotspot (from an emulator): pairing file, ports, typing, saving a setting.
   - Update from `dev0004` and back; the setup page from an empty board to the pairing file; the undo of a change after 90 seconds; admin password and helper PIN.
   - Boot-button power-up hold guard (`WLC_BOOT_HELD_AT_POWERUP`) and `prov=0/1` status reporting.
-- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,409/1,409 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
+- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** all firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
 - **Never tried on real hardware:**
   - iPhone and iPad app connection against a physical console board.
   - Joining an existing 2.4 GHz Wi-Fi LAN (`lan_oob`) and 802.1X EAP authentication.
   - Multi-board ESP-NOW linked mesh (`mesh`).
   - USB-OTG Host VCP mode (`otg_host_vcp`) with real USB-to-serial cables or USB hubs.
   - Crash-cart USB HID keyboard injection (`device_hid_kvm`).
-  - PCAPAI connected directly to a physical board (tested against the host-compiled SSH server only).
   - The ESP32-C5 MAX3232 console build target.
+
+### In work, not released
+
+- **Tried on one ESP32-S3 N16R8:** the web page in Chrome, in the size of a computer and of a phone; 40 minutes with web pages, SSH sessions and settings coming and going, without a restart or a failed request.
+- **Tried on the board with a screen:** the USB network under load. An early run stopped the network or restarted the board; the last run of two and a half minutes did not. In that run the serial port over USB fell silent, and the reason is not known yet.
+- **Only checked with a simulation:** the lock of the screen.
+- **Not tried:** Safari and a real iPhone, a real USB console cable, a long run over the USB network.
 
 ## Licence
 
