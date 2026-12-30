@@ -1825,6 +1825,61 @@ void test_ssh_menu_ports_and_screen_lock() {
   EXPECT_EQ(again.active().hostname, std::string("rack-7"));
 }
 
+void test_port_leaves_while_in_use() {
+  std::cout << "[TEST] A serial cable is pulled while somebody writes, sets the speed or sends a break..." << std::endl;
+  // As a USB cable: a write waits for the cable, and pulling it ends the wait.
+  struct Cable : WlcSerialPortBackend {
+    std::atomic<bool> pulled{false}, *alive;
+    std::atomic<int>* inside;
+    SerialMux* mux = nullptr;
+    Cable(std::atomic<bool>* a, std::atomic<int>* i) : alive(a), inside(i) { *alive = true; }
+    ~Cable() override { EXPECT_EQ(inside->load(), 0); *alive = false; }
+    bool work(int ms) {
+      EXPECT_TRUE(alive->load());
+      ++*inside;
+      for (int i = 0; i < ms && !pulled; i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      const bool ok = !pulled;
+      --*inside;
+      return ok;
+    }
+    bool set_params(uint32_t, uint8_t, char, uint8_t, bool) override {
+      if (mux) { const uint8_t c = 'x'; mux->ingest_rx("/dev/ttyUSB0", &c, 1); }  // text arrives while the cable is being set
+      return work(3);
+    }
+    size_t write_bytes(const uint8_t*, size_t n) override { return work(500) ? n : 0; }
+    bool send_break(uint32_t) override { return work(4); }
+    size_t poll_rx(uint8_t* out, size_t, uint32_t*) override { work(1); out[0] = 'y'; return 1; }
+    bool is_online() const override { return !pulled; }
+  };
+  SerialMux mux(nullptr);
+  for (int round = 0; round < 20; round++) {
+    std::atomic<bool> alive{false}, stop{false};
+    std::atomic<int> inside{0};
+    auto* cable = new Cable(&alive, &inside);
+    cable->mux = &mux;
+    EXPECT_TRUE(mux.register_port({"/dev/ttyUSB0", "usb_vcp", "cable", 9600, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0}, cable));
+    if (round == 0) {
+      EXPECT_TRUE(mux.set_port_params("/dev/ttyUSB0", 19200));  // would hang if a lock were held
+      SerialPortInfo info;
+      EXPECT_TRUE(mux.get_port_info("/dev/ttyUSB0", info) && info.baud == 19200 && info.rx_bytes == 1);
+    }
+    std::vector<std::thread> users;
+    users.emplace_back([&]() { while (!stop) mux.write_to_port("/dev/ttyUSB0", reinterpret_cast<const uint8_t*>("ab"), 2); });
+    users.emplace_back([&]() { while (!stop) mux.set_port_params("/dev/ttyUSB0", 9600); });
+    users.emplace_back([&]() { while (!stop) mux.send_break("/dev/ttyUSB0", 50); });
+    users.emplace_back([&]() { while (!stop) mux.poll_all(); });
+    users.emplace_back([&]() { while (!stop) mux.list_ports(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(2 + round));
+    cable->pulled = true;
+    mux.unregister_port("/dev/ttyUSB0");
+    EXPECT_TRUE(!mux.has_port("/dev/ttyUSB0"));
+    delete cable;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    stop = true;
+    for (auto& u : users) u.join();
+  }
+}
+
 void test_web_page() {
   std::cout << "[TEST] Web page: sign-in, sessions, rights, settings, and text between ports and pages..." << std::endl;
   MemoryKvBackend kv;
@@ -2676,6 +2731,7 @@ int main() {
   test_rx_listener_is_finished_when_removed();
   test_ssh_menu_ports_and_screen_lock();
   test_web_page();
+  test_port_leaves_while_in_use();
   test_multitask_lock_hierarchy_and_concurrency();
   test_rate_limiter_eviction_and_ble_verify_reset();
   test_nvs_size_guard_preserves_existing_settings();

@@ -23,7 +23,9 @@
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <esp_netif_defaults.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <dhcpserver/dhcpserver.h>
@@ -31,12 +33,14 @@
 
 extern "C" {
 #include "class/net/net_device.h"
+#include "device/usbd_pvt.h"
 #include "usb/usb_host.h"
 #include "usb/usb_helpers.h"
 #include "usb/usb_types_ch9.h"
 }
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -74,32 +78,52 @@ class UsbVcpPortBackend : public WlcSerialPortBackend {
   UsbVcpSlot* slot_;
 };
 
+// One plugged-in cable (or one port of a cable with several).
 struct UsbVcpSlot {
   bool in_use = false;
-  int slot_idx = -1;
   std::string path;  // /dev/ttyUSB0 .. 7
   VcpChipType chip = VcpChipType::CdcAcm;
   uint8_t dev_addr = 0;
-  uint16_t vid = 0;
-  uint16_t pid = 0;
   usb_device_handle_t dev_hdl = nullptr;
   uint8_t comm_itf = 0;
   uint8_t data_itf = 0;
   uint8_t ep_in = 0;
   uint8_t ep_out = 0;
   uint16_t ep_in_mps = 64;
-  uint16_t ep_out_mps = 64;
   uint32_t baud = 115200;
   uint8_t data_bits = 8;
   char parity = 'N';
   uint8_t stop_bits = 1;
-  bool hw_flow = false;
   usb_transfer_t* in_xfer = nullptr;
   usb_transfer_t* out_xfer = nullptr;
   SemaphoreHandle_t out_done_sem = nullptr;
-  SemaphoreHandle_t ctrl_done_sem = nullptr;
   UsbVcpPortBackend* backend = nullptr;
-  bool closing = false;
+  std::atomic<bool> closing{false};
+  // The USB library owns a transfer from its submission to its callback. Nothing may be freed before.
+  std::atomic<bool> in_busy{false};
+  std::atomic<bool> out_busy{false};
+  std::mutex write_mu;     // one writer at a time: SSH, web page and app can use the same cable
+  std::mutex settings_mu;  // one change of the settings, or one break, at a time
+
+  void clear() {
+    in_use = false;
+    path.clear();
+    dev_addr = 0;
+    dev_hdl = nullptr;
+    baud = 115200;
+    data_bits = 8;
+    parity = 'N';
+    stop_bits = 1;
+    in_xfer = out_xfer = nullptr;
+    out_done_sem = nullptr;
+    backend = nullptr;
+    closing = in_busy = out_busy = false;
+  }
+};
+
+struct UsbPlugEvent {
+  uint8_t new_addr;                  // 0: the cable of `gone` was pulled
+  usb_device_handle_t gone;
 };
 
 struct UsbHostState {
@@ -109,31 +133,50 @@ struct UsbHostState {
   bool running = false;
   std::mutex mu;
   UsbVcpSlot slots[kMaxUsbVcpPorts];
-  volatile uint8_t pending_new_dev = 0;
-  volatile uint8_t pending_gone_dev = 0;
+  QueueHandle_t plug_events = nullptr;
 };
 
 UsbHostState g_host;
 
+// Shared by the one who waits for a control transfer and its callback; the last of both frees it. So a
+// transfer that is answered too late does not write into freed memory.
+struct CtrlWait {
+  SemaphoreHandle_t done = nullptr;
+  usb_transfer_t* xfer = nullptr;
+  std::atomic<int> holders{2};
+};
+
+void release_ctrl(CtrlWait* w) {
+  if (--w->holders > 0) return;
+  if (w->xfer) usb_host_transfer_free(w->xfer);
+  if (w->done) vSemaphoreDelete(w->done);
+  delete w;
+}
+
 void usb_ctrl_cb(usb_transfer_t* xfer) {
-  if (xfer && xfer->context) {
-    xSemaphoreGive(static_cast<SemaphoreHandle_t>(xfer->context));
-  }
+  auto* w = static_cast<CtrlWait*>(xfer->context);
+  xSemaphoreGive(w->done);
+  release_ctrl(w);
 }
 
 void usb_out_cb(usb_transfer_t* xfer) {
-  if (xfer && xfer->context) {
-    xSemaphoreGive(static_cast<SemaphoreHandle_t>(xfer->context));
-  }
+  auto* s = static_cast<UsbVcpSlot*>(xfer->context);
+  s->out_busy = false;
+  xSemaphoreGive(s->out_done_sem);
 }
 
+// Waits for the answer, which arrives in usb_host_client_task: never call it from there.
 bool submit_ctrl_sync(UsbVcpSlot* s, uint8_t bmReqType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex,
                       const uint8_t* data, uint16_t wLength) {
   if (!s || !s->dev_hdl || !g_host.client_hdl || s->closing) return false;
-  usb_transfer_t* xfer = nullptr;
-  if (usb_host_transfer_alloc(USB_SETUP_PACKET_SIZE + wLength, 0, &xfer) != ESP_OK || !xfer) {
+  auto* w = new CtrlWait;
+  w->done = xSemaphoreCreateBinary();
+  if (!w->done || usb_host_transfer_alloc(USB_SETUP_PACKET_SIZE + wLength, 0, &w->xfer) != ESP_OK || !w->xfer) {
+    w->holders = 1;
+    release_ctrl(w);
     return false;
   }
+  usb_transfer_t* xfer = w->xfer;
   auto* setup = reinterpret_cast<usb_setup_packet_t*>(xfer->data_buffer);
   setup->bmRequestType = bmReqType;
   setup->bRequest = bRequest;
@@ -147,17 +190,15 @@ bool submit_ctrl_sync(UsbVcpSlot* s, uint8_t bmReqType, uint8_t bRequest, uint16
   xfer->device_handle = s->dev_hdl;
   xfer->bEndpointAddress = 0;
   xfer->callback = usb_ctrl_cb;
-  xfer->context = s->ctrl_done_sem;
+  xfer->context = w;
 
-  xSemaphoreTake(s->ctrl_done_sem, 0);
-  esp_err_t err = usb_host_transfer_submit_control(g_host.client_hdl, xfer);
-  bool ok = false;
-  if (err == ESP_OK) {
-    if (xSemaphoreTake(s->ctrl_done_sem, pdMS_TO_TICKS(1000)) == pdTRUE) {
-      ok = (xfer->status == USB_TRANSFER_STATUS_COMPLETED);
-    }
+  if (usb_host_transfer_submit_control(g_host.client_hdl, xfer) != ESP_OK) {
+    w->holders = 1;
+    release_ctrl(w);
+    return false;
   }
-  usb_host_transfer_free(xfer);
+  const bool ok = xSemaphoreTake(w->done, pdMS_TO_TICKS(1000)) == pdTRUE && xfer->status == USB_TRANSFER_STATUS_COMPLETED;
+  release_ctrl(w);
   return ok;
 }
 
@@ -302,11 +343,8 @@ bool send_vcp_break(UsbVcpSlot* s, uint32_t duration_ms) {
 }
 
 void usb_in_cb(usb_transfer_t* xfer) {
-  if (!xfer || !xfer->context) return;
   auto* s = static_cast<UsbVcpSlot*>(xfer->context);
-  if (!s->in_use || s->closing) return;
-
-  if (xfer->status == USB_TRANSFER_STATUS_COMPLETED && xfer->actual_num_bytes > 0 && g_host.mux) {
+  if (!s->closing && xfer->status == USB_TRANSFER_STATUS_COMPLETED && xfer->actual_num_bytes > 0 && g_host.mux) {
     if (s->chip == VcpChipType::Ftdi) {
       // FTDI prepends 2 modem/line status bytes at the start of every MPS (<=64B) USB packet
       int off = 0;
@@ -323,32 +361,44 @@ void usb_in_cb(usb_transfer_t* xfer) {
     }
   }
 
-  if (s->in_use && !s->closing && xfer->status != USB_TRANSFER_STATUS_CANCELED) {
-    usb_host_transfer_submit(xfer);
+  if (!s->closing && xfer->status != USB_TRANSFER_STATUS_CANCELED && xfer->status != USB_TRANSFER_STATUS_NO_DEVICE &&
+      usb_host_transfer_submit(xfer) == ESP_OK) {
+    return;
   }
+  s->in_busy = false;
 }
 
 bool UsbVcpPortBackend::set_params(uint32_t baud, uint8_t data_bits, char parity, uint8_t stop_bits, bool hw_flow) {
   if (!slot_ || !slot_->in_use) return false;
+  std::lock_guard<std::mutex> lk(slot_->settings_mu);
   if (!apply_vcp_line_coding(slot_, baud, data_bits, parity, stop_bits, hw_flow)) return false;
   slot_->baud = baud;
   slot_->data_bits = data_bits;
   slot_->parity = parity;
   slot_->stop_bits = stop_bits;
-  slot_->hw_flow = hw_flow;
   return true;
 }
 
 size_t UsbVcpPortBackend::write_bytes(const uint8_t* data, size_t len) {
-  if (!slot_ || !slot_->in_use || slot_->closing || !slot_->out_xfer || !data || len == 0) return 0;
+  if (!slot_ || !slot_->in_use || !data || len == 0) return 0;
+  std::lock_guard<std::mutex> lk(slot_->write_mu);
   size_t total = 0;
-  while (total < len && slot_->in_use && !slot_->closing) {
-    size_t chunk = std::min<size_t>(len - total, slot_->out_xfer->data_buffer_size);
+  while (total < len && !slot_->closing) {
+    const size_t chunk = std::min<size_t>(len - total, slot_->out_xfer->data_buffer_size);
+    // A slow line takes its time: 11 bits a character, and as long again as a reserve.
+    const uint32_t patience_ms = 500 + chunk * 22000 / std::max<uint32_t>(slot_->baud, 300);
+    if (slot_->out_busy) {  // an earlier piece is still on its way; its buffer is not ours yet
+      if (xSemaphoreTake(slot_->out_done_sem, pdMS_TO_TICKS(patience_ms)) != pdTRUE || slot_->out_busy) break;
+    }
     std::memcpy(slot_->out_xfer->data_buffer, data + total, chunk);
     slot_->out_xfer->num_bytes = static_cast<int>(chunk);
     xSemaphoreTake(slot_->out_done_sem, 0);
-    if (usb_host_transfer_submit(slot_->out_xfer) != ESP_OK) break;
-    if (xSemaphoreTake(slot_->out_done_sem, pdMS_TO_TICKS(500)) != pdTRUE) break;
+    slot_->out_busy = true;
+    if (usb_host_transfer_submit(slot_->out_xfer) != ESP_OK) {
+      slot_->out_busy = false;
+      break;
+    }
+    if (xSemaphoreTake(slot_->out_done_sem, pdMS_TO_TICKS(patience_ms)) != pdTRUE) break;
     if (slot_->out_xfer->status != USB_TRANSFER_STATUS_COMPLETED) break;
     total += chunk;
   }
@@ -356,6 +406,8 @@ size_t UsbVcpPortBackend::write_bytes(const uint8_t* data, size_t len) {
 }
 
 bool UsbVcpPortBackend::send_break(uint32_t duration_ms) {
+  if (!slot_ || !slot_->in_use) return false;
+  std::lock_guard<std::mutex> lk(slot_->settings_mu);
   return send_vcp_break(slot_, duration_ms);
 }
 
@@ -375,38 +427,39 @@ int alloc_vcp_slot_idx() {
   return -1;
 }
 
-void close_vcp_device(uint8_t dev_addr) {
+// In usb_plug_task. The order matters: first every waiting write ends, then nobody uses the port any
+// more, then the USB library gives the transfers back, and only then is anything freed.
+void close_vcp_device(usb_device_handle_t dev_hdl) {
   std::vector<UsbVcpSlot*> matching;
-  usb_device_handle_t dev_hdl = nullptr;
   {
     std::lock_guard<std::mutex> lk(g_host.mu);
-    for (int i = 0; i < kMaxUsbVcpPorts; ++i) {
-      if (g_host.slots[i].in_use && g_host.slots[i].dev_addr == dev_addr) {
-        g_host.slots[i].closing = true;
-        dev_hdl = g_host.slots[i].dev_hdl;
-        matching.push_back(&g_host.slots[i]);
-      }
+    for (UsbVcpSlot& s : g_host.slots) {
+      if (!s.in_use || s.dev_hdl != dev_hdl) continue;
+      s.closing = true;
+      matching.push_back(&s);
     }
   }
-  for (auto* s : matching) {
+  if (matching.empty()) return;
+  for (UsbVcpSlot* s : matching) {
+    for (const uint8_t ep : {s->ep_in, s->ep_out}) {
+      usb_host_endpoint_halt(dev_hdl, ep);
+      usb_host_endpoint_flush(dev_hdl, ep);  // the callbacks follow in usb_host_client_task
+    }
     if (g_host.mux) g_host.mux->unregister_port(s->path);
-    if (s->dev_hdl) {
-      usb_host_endpoint_halt(s->dev_hdl, s->ep_in);
-      usb_host_endpoint_flush(s->dev_hdl, s->ep_in);
-      usb_host_endpoint_halt(s->dev_hdl, s->ep_out);
-      usb_host_endpoint_flush(s->dev_hdl, s->ep_out);
-      usb_host_interface_release(g_host.client_hdl, s->dev_hdl, s->data_itf);
+    for (int i = 0; i < 200 && (s->in_busy || s->out_busy); i++) vTaskDelay(pdMS_TO_TICKS(10));
+    usb_host_interface_release(g_host.client_hdl, dev_hdl, s->data_itf);
+    if (s->in_busy || s->out_busy) {  // never seen; a small leak is better than a write into freed memory
+      Serial.printf("WLC_USB %s: a transfer did not come back\n", s->path.c_str());
+      continue;                       // the slot stays taken as well
     }
-    if (s->in_xfer) usb_host_transfer_free(s->in_xfer);
-    if (s->out_xfer) usb_host_transfer_free(s->out_xfer);
-    if (s->out_done_sem) vSemaphoreDelete(s->out_done_sem);
-    if (s->ctrl_done_sem) vSemaphoreDelete(s->ctrl_done_sem);
+    usb_host_transfer_free(s->in_xfer);
+    usb_host_transfer_free(s->out_xfer);
+    vSemaphoreDelete(s->out_done_sem);
     delete s->backend;
-    *s = UsbVcpSlot{};
+    std::lock_guard<std::mutex> lk(g_host.mu);
+    s->clear();
   }
-  if (dev_hdl) {
-    usb_host_device_close(g_host.client_hdl, dev_hdl);
-  }
+  usb_host_device_close(g_host.client_hdl, dev_hdl);
 }
 
 void probe_and_attach_device(uint8_t dev_addr) {
@@ -429,7 +482,6 @@ void probe_and_attach_device(uint8_t dev_addr) {
   }
 
   uint16_t vid = ddesc->idVendor;
-  uint16_t pid = ddesc->idProduct;
   bool attached_any = false;
   int offset = 0;
   uint8_t last_comm_itf = 0;
@@ -488,7 +540,7 @@ void probe_and_attach_device(uint8_t dev_addr) {
       idx = alloc_vcp_slot_idx();
       if (idx >= 0) {
         g_host.slots[idx].in_use = true;
-        g_host.slots[idx].slot_idx = idx;
+        g_host.slots[idx].dev_hdl = dev_hdl;
       }
     }
     if (idx < 0) {
@@ -499,15 +551,11 @@ void probe_and_attach_device(uint8_t dev_addr) {
     UsbVcpSlot& s = g_host.slots[idx];
     s.path = "/dev/ttyUSB" + std::to_string(idx);
     s.dev_addr = dev_addr;
-    s.vid = vid;
-    s.pid = pid;
-    s.dev_hdl = dev_hdl;
     s.comm_itf = is_cdc_data ? last_comm_itf : idesc->bInterfaceNumber;
     s.data_itf = idesc->bInterfaceNumber;
     s.ep_in = ep_in;
     s.ep_out = ep_out;
     s.ep_in_mps = ep_in_mps;
-    s.ep_out_mps = ep_out_mps;
     if (is_cdc_data) s.chip = VcpChipType::CdcAcm;
     else if (vid == 0x0403) s.chip = VcpChipType::Ftdi;
     else if (vid == 0x10C4) s.chip = VcpChipType::Cp210x;
@@ -515,16 +563,15 @@ void probe_and_attach_device(uint8_t dev_addr) {
     else s.chip = VcpChipType::Pl2303;
 
     s.out_done_sem = xSemaphoreCreateBinary();
-    s.ctrl_done_sem = xSemaphoreCreateBinary();
     esp_err_t a1 = usb_host_transfer_alloc(ep_in_mps, 0, &s.in_xfer);
     esp_err_t a2 = usb_host_transfer_alloc(std::max<uint16_t>(ep_out_mps, 256), 0, &s.out_xfer);
-    if (a1 != ESP_OK || a2 != ESP_OK || !s.in_xfer || !s.out_xfer) {
+    if (a1 != ESP_OK || a2 != ESP_OK || !s.in_xfer || !s.out_xfer || !s.out_done_sem) {
       if (s.in_xfer) usb_host_transfer_free(s.in_xfer);
       if (s.out_xfer) usb_host_transfer_free(s.out_xfer);
       if (s.out_done_sem) vSemaphoreDelete(s.out_done_sem);
-      if (s.ctrl_done_sem) vSemaphoreDelete(s.ctrl_done_sem);
       usb_host_interface_release(g_host.client_hdl, dev_hdl, idesc->bInterfaceNumber);
-      s = UsbVcpSlot{};
+      std::lock_guard<std::mutex> lk(g_host.mu);
+      s.clear();
       continue;
     }
 
@@ -537,9 +584,9 @@ void probe_and_attach_device(uint8_t dev_addr) {
     s.out_xfer->device_handle = dev_hdl;
     s.out_xfer->bEndpointAddress = ep_out;
     s.out_xfer->callback = usb_out_cb;
-    s.out_xfer->context = s.out_done_sem;
+    s.out_xfer->context = &s;
 
-    apply_vcp_line_coding(&s, s.baud, s.data_bits, s.parity, s.stop_bits, s.hw_flow);
+    apply_vcp_line_coding(&s, s.baud, s.data_bits, s.parity, s.stop_bits, false);
     s.backend = new UsbVcpPortBackend(&s);
 
     const char* chip_name =
@@ -558,7 +605,8 @@ void probe_and_attach_device(uint8_t dev_addr) {
       g_host.mux->register_port(pi, s.backend);
     }
 
-    usb_host_transfer_submit(s.in_xfer);
+    s.in_busy = true;
+    if (usb_host_transfer_submit(s.in_xfer) != ESP_OK) s.in_busy = false;
     attached_any = true;
     saw_comm_itf = false;
   }
@@ -568,23 +616,28 @@ void probe_and_attach_device(uint8_t dev_addr) {
   }
 }
 
+// In usb_host_client_task, which also delivers every answer of a cable: so it only passes the news on.
 void usb_host_client_cb(const usb_host_client_event_msg_t* event_msg, void*) {
-  if (!event_msg) return;
+  UsbPlugEvent e{};
   if (event_msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
-    probe_and_attach_device(event_msg->new_dev.address);
+    e.new_addr = event_msg->new_dev.address;
   } else if (event_msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
-    uint8_t addr = 0;
-    {
-      std::lock_guard<std::mutex> lk(g_host.mu);
-      for (int i = 0; i < kMaxUsbVcpPorts; ++i) {
-        if (g_host.slots[i].in_use && g_host.slots[i].dev_hdl == event_msg->dev_gone.dev_hdl) {
-          addr = g_host.slots[i].dev_addr;
-          break;
-        }
-      }
-    }
-    if (addr != 0) close_vcp_device(addr);
+    e.gone = event_msg->dev_gone.dev_hdl;
+    for (UsbVcpSlot& s : g_host.slots) if (s.in_use && s.dev_hdl == e.gone) s.closing = true;
+  } else {
+    return;
   }
+  xQueueSend(g_host.plug_events, &e, 0);
+}
+
+void usb_plug_task(void*) {
+  UsbPlugEvent e;
+  while (g_host.running) {
+    if (xQueueReceive(g_host.plug_events, &e, pdMS_TO_TICKS(500)) != pdTRUE) continue;
+    if (e.new_addr) probe_and_attach_device(e.new_addr);
+    else close_vcp_device(e.gone);
+  }
+  vTaskDelete(nullptr);
 }
 
 void usb_host_lib_task(void*) {
@@ -620,14 +673,51 @@ USBCDC* g_usb_cdc = nullptr;
 USBHIDKeyboard* g_usb_hid = nullptr;
 std::string g_cdc_line_buf;
 
+// Packets come from any task, but TinyUSB may only be called in its own. So they wait here, and the USB
+// task sends them. A full queue is told to lwIP, which sends TCP again later.
+struct NcmPacket { uint8_t* data; uint16_t len; };
+constexpr int kNcmQueue = 24;
+QueueHandle_t g_ncm_out = nullptr;
+esp_timer_handle_t g_ncm_retry = nullptr;
+std::atomic<bool> g_ncm_send_wanted{false};
+
+void ncm_send_in_usb_task(void*) {
+  g_ncm_send_wanted = false;
+  NcmPacket p;
+  while (xQueuePeek(g_ncm_out, &p, 0) == pdTRUE) {
+    if (g_ncm.usb_mounted && g_ncm.link_up) {
+      if (!tud_network_can_xmit(p.len)) {  // the USB buffers are full: again in a millisecond
+        esp_timer_start_once(g_ncm_retry, 1000);
+        return;
+      }
+      tud_network_xmit(p.data, p.len);  // copies it
+    }
+    xQueueReceive(g_ncm_out, &p, 0);
+    free(p.data);
+  }
+}
+
+void ncm_want_send(void* = nullptr) {
+  if (!g_ncm_send_wanted.exchange(true)) usbd_defer_func(ncm_send_in_usb_task, nullptr, false);
+}
+
+void ncm_tell_link(bool up) {
+  usbd_defer_func([](void* up) { tud_network_link_state(0, up != nullptr); }, reinterpret_cast<void*>(static_cast<uintptr_t>(up)), false);
+}
+
 esp_err_t ncm_netif_transmit(void*, void* buffer, size_t len) {
-  if (!g_ncm.usb_mounted || !g_ncm.link_up || len > CFG_TUD_NET_MTU) {
+  if (!g_ncm.usb_mounted || !g_ncm.link_up || !g_ncm_out || len == 0 || len > CFG_TUD_NET_MTU) {
     return ESP_FAIL;
   }
-  if (!tud_network_can_xmit(static_cast<uint16_t>(len))) {
+  NcmPacket p{static_cast<uint8_t*>(malloc(len)), static_cast<uint16_t>(len)};
+  if (!p.data) return ESP_ERR_NO_MEM;
+  std::memcpy(p.data, buffer, len);
+  if (xQueueSend(g_ncm_out, &p, 0) != pdTRUE) {
+    free(p.data);
+    ncm_want_send();
     return ESP_ERR_NO_MEM;
   }
-  tud_network_xmit(buffer, static_cast<uint16_t>(len));
+  ncm_want_send();
   return ESP_OK;
 }
 
@@ -664,6 +754,11 @@ uint16_t load_ncm_descriptor(uint8_t* dst, uint8_t* itf) {
 
 void init_ncm_netif() {
   if (g_ncm.netif) return;
+  g_ncm_out = xQueueCreate(kNcmQueue, sizeof(NcmPacket));
+  esp_timer_create_args_t retry{};
+  retry.callback = ncm_want_send;
+  retry.name = "wlc_ncm";
+  esp_timer_create(&retry, &g_ncm_retry);
 
   uint8_t dev_mac[6]{};
   esp_efuse_mac_get_default(dev_mac);
@@ -722,7 +817,7 @@ void on_usb_device_event(void*, esp_event_base_t, int32_t event_id, void*) {
   } else if (event_id == ARDUINO_USB_STOPPED_EVENT) {
     g_ncm.usb_mounted = false;
     g_ncm.link_up = false;
-    if (g_ncm.enabled) tud_network_link_state(0, false);
+    if (g_ncm.enabled) ncm_tell_link(false);
   }
 }
 
@@ -811,6 +906,7 @@ bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlR
     g_host.mux = mux;
     g_host.rpc = rpc;
     g_host.running = true;
+    g_host.plug_events = xQueueCreate(16, sizeof(UsbPlugEvent));
 
     usb_host_config_t host_cfg{};
     host_cfg.skip_phy_setup = false;
@@ -833,6 +929,7 @@ bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlR
 
     xTaskCreate(usb_host_lib_task, "wlc_usbh_lib", 4096, nullptr, 5, nullptr);
     xTaskCreate(usb_host_client_task, "wlc_usbh_cli", 6144, nullptr, 5, nullptr);
+    xTaskCreate(usb_plug_task, "wlc_usbh_plug", 4096, nullptr, 4, nullptr);
     return true;
   }
 
@@ -878,9 +975,18 @@ void UsbSubsystemS3::poll() {
   if (g_ncm.enabled && g_ncm.netif && !g_ncm.link_up && (g_ncm.usb_mounted || tud_mounted())) {
     // esp_netif + DHCPS are already running; now assert NCM link UP so iOS/macOS DHCP starts cleanly!
     vTaskDelay(pdMS_TO_TICKS(150));
-    tud_network_link_state(0, true);
+    ncm_tell_link(true);
     g_ncm.link_up = true;
     ncm_link_up_ = true;
+  }
+  // The USB task's list of things to do can be full, and then the wish to send is lost: ask again.
+  static uint32_t asked_ms = 0;
+  if (g_ncm_out && millis() - asked_ms >= 250) {
+    asked_ms = millis();
+    if (uxQueueMessagesWaiting(g_ncm_out) > 0) {
+      g_ncm_send_wanted = false;
+      ncm_want_send();
+    }
   }
 
   if (g_usb_cdc && g_usb_cdc->available() > 0 && on_cdc_line_) {

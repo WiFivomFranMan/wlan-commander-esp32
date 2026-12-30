@@ -74,6 +74,8 @@ class SerialMux {
   void apply_config_defaults(const DeviceConfig& cfg);
 
   bool register_port(const SerialPortInfo& info, WlcSerialPortBackend* backend);
+  // Waits until nobody uses the port's backend any more; after it returns the backend may be deleted.
+  // The backend must end a waiting write by itself first, and the caller may not be using the port.
   void unregister_port(const std::string& path);
   bool has_port(const std::string& path) const;
   std::vector<SerialPortInfo> list_ports() const;
@@ -115,9 +117,17 @@ class SerialMux {
     SerialPortInfo info;
     WlcSerialPortBackend* backend = nullptr;
     AutoBaudScorer autobaud_scorer;
+    int users = 0;         // calls that are in the backend now, without mu_
+    bool leaving = false;  // unregister_port() waits for them; to everybody else the port is gone
   };
+  PortSlot* find_port(const std::string& path);  // mu_ is held
+  const PortSlot* find_port(const std::string& path) const;
+  WlcSerialPortBackend* use_port(const std::string& path, uint16_t* paste_guard_ms = nullptr);
+  void end_use(const std::string& path);
 
+  std::mutex params_mu_;  // one change of a port's speed at a time; taken before mu_
   mutable std::mutex mu_;
+  std::condition_variable port_free_;
   std::map<std::string, PortSlot> ports_;
   std::map<int, std::shared_ptr<RxListener>> listeners_;
   int next_listener_id_ = 1;

@@ -80,23 +80,35 @@ uint32_t AutoBaudScorer::best_baud(uint32_t fallback_baud) const {
 
 SerialMux::SerialMux(FlightRecorder* flight_log) : flight_log_(flight_log) {}
 
-void SerialMux::apply_config_defaults(const DeviceConfig& cfg) {
+SerialMux::PortSlot* SerialMux::find_port(const std::string& path) {
+  auto it = ports_.find(path);
+  return it == ports_.end() || it->second.leaving ? nullptr : &it->second;
+}
+
+const SerialMux::PortSlot* SerialMux::find_port(const std::string& path) const {
+  auto it = ports_.find(path);
+  return it == ports_.end() || it->second.leaving ? nullptr : &it->second;
+}
+
+WlcSerialPortBackend* SerialMux::use_port(const std::string& path, uint16_t* paste_guard_ms) {
   std::lock_guard<std::mutex> lk(mu_);
+  PortSlot* p = find_port(path);
+  if (!p || !p->backend) return nullptr;
+  if (paste_guard_ms) *paste_guard_ms = p->info.paste_guard_ms;
+  p->users++;
+  return p->backend;
+}
+
+void SerialMux::end_use(const std::string& path) {
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = ports_.find(path);  // still there: unregister_port() waits for this
+  if (it != ports_.end() && --it->second.users == 0) port_free_.notify_all();
+}
+
+void SerialMux::apply_config_defaults(const DeviceConfig& cfg) {
   for (const auto& kv : cfg.ports) {
-    auto it = ports_.find(kv.first);
-    if (it != ports_.end()) {
-      const PortDefaults& pd = kv.second;
-      it->second.info.baud = pd.baud;
-      it->second.info.data_bits = pd.data_bits;
-      it->second.info.parity = pd.parity;
-      it->second.info.stop_bits = pd.stop_bits;
-      it->second.info.hw_flow = pd.hw_flow;
-      it->second.info.autobaud = pd.autobaud;
-      it->second.info.paste_guard_ms = pd.paste_guard_ms;
-      if (it->second.backend) {
-        it->second.backend->set_params(pd.baud, pd.data_bits, pd.parity, pd.stop_bits, pd.hw_flow);
-      }
-    }
+    const PortDefaults& pd = kv.second;
+    set_port_params(kv.first, pd.baud, pd.data_bits, pd.parity, pd.stop_bits, pd.hw_flow, pd.autobaud, pd.paste_guard_ms);
   }
 }
 
@@ -107,18 +119,27 @@ bool SerialMux::register_port(const SerialPortInfo& info, WlcSerialPortBackend* 
   slot.info = info;
   slot.backend = backend;
   if (backend) slot.info.online = backend->is_online();
+  auto it = ports_.find(info.path);
+  if (it != ports_.end()) {
+    if (it->second.leaving) return false;
+    slot.users = it->second.users;
+  }
   ports_[info.path] = std::move(slot);
   return true;
 }
 
 void SerialMux::unregister_port(const std::string& path) {
-  std::lock_guard<std::mutex> lk(mu_);
-  ports_.erase(path);
+  std::unique_lock<std::mutex> lk(mu_);
+  auto it = ports_.find(path);
+  if (it == ports_.end()) return;
+  it->second.leaving = true;
+  port_free_.wait(lk, [&]() { return it->second.users == 0; });
+  ports_.erase(it);
 }
 
 bool SerialMux::has_port(const std::string& path) const {
   std::lock_guard<std::mutex> lk(mu_);
-  return ports_.find(path) != ports_.end();
+  return find_port(path) != nullptr;
 }
 
 std::vector<SerialPortInfo> SerialMux::list_ports() const {
@@ -126,6 +147,7 @@ std::vector<SerialPortInfo> SerialMux::list_ports() const {
   std::vector<SerialPortInfo> out;
   out.reserve(ports_.size());
   for (const auto& kv : ports_) {
+    if (kv.second.leaving) continue;
     SerialPortInfo info = kv.second.info;
     if (kv.second.backend) info.online = kv.second.backend->is_online();
     out.push_back(std::move(info));
@@ -135,45 +157,43 @@ std::vector<SerialPortInfo> SerialMux::list_ports() const {
 
 bool SerialMux::get_port_info(const std::string& path, SerialPortInfo& out) const {
   std::lock_guard<std::mutex> lk(mu_);
-  auto it = ports_.find(path);
-  if (it == ports_.end()) return false;
-  out = it->second.info;
-  if (it->second.backend) out.online = it->second.backend->is_online();
+  const PortSlot* p = find_port(path);
+  if (!p) return false;
+  out = p->info;
+  if (p->backend) out.online = p->backend->is_online();
   return true;
 }
 
 bool SerialMux::set_port_params(const std::string& path, uint32_t baud, uint8_t data_bits,
                                 char parity, uint8_t stop_bits, bool hw_flow,
                                 bool autobaud, uint16_t paste_guard_ms) {
-  std::lock_guard<std::mutex> lk(mu_);
-  auto it = ports_.find(path);
-  if (it == ports_.end()) return false;
-  if (it->second.backend) {
-    if (!it->second.backend->set_params(baud, data_bits, parity, stop_bits, hw_flow)) {
-      return false;
-    }
+  // A USB cable answers in the task that also delivers received text, and that one needs mu_: so mu_
+  // is not held while the backend works.
+  std::lock_guard<std::mutex> one_at_a_time(params_mu_);
+  WlcSerialPortBackend* backend = use_port(path);
+  if (backend) {
+    const bool ok = backend->set_params(baud, data_bits, parity, stop_bits, hw_flow);
+    end_use(path);
+    if (!ok) return false;
   }
-  it->second.info.baud = baud;
-  it->second.info.data_bits = data_bits;
-  it->second.info.parity = parity;
-  it->second.info.stop_bits = stop_bits;
-  it->second.info.hw_flow = hw_flow;
-  it->second.info.autobaud = autobaud;
-  it->second.info.paste_guard_ms = paste_guard_ms;
+  std::lock_guard<std::mutex> lk(mu_);
+  PortSlot* p = find_port(path);
+  if (!p) return false;
+  p->info.baud = baud;
+  p->info.data_bits = data_bits;
+  p->info.parity = parity;
+  p->info.stop_bits = stop_bits;
+  p->info.hw_flow = hw_flow;
+  p->info.autobaud = autobaud;
+  p->info.paste_guard_ms = paste_guard_ms;
   return true;
 }
 
 size_t SerialMux::write_to_port(const std::string& path, const uint8_t* data, size_t len) {
   if (!data || len == 0) return 0;
-  WlcSerialPortBackend* backend = nullptr;
   uint16_t paste_guard_ms = 0;
-  {
-    std::lock_guard<std::mutex> lk(mu_);
-    auto it = ports_.find(path);
-    if (it == ports_.end() || !it->second.backend) return 0;
-    backend = it->second.backend;
-    paste_guard_ms = it->second.info.paste_guard_ms;
-  }
+  WlcSerialPortBackend* backend = use_port(path, &paste_guard_ms);
+  if (!backend) return 0;
 
   size_t total_written = 0;
   if (paste_guard_ms == 0 || len <= 1) {
@@ -195,30 +215,25 @@ size_t SerialMux::write_to_port(const std::string& path, const uint8_t* data, si
     }
   }
 
-  std::lock_guard<std::mutex> lk(mu_);
-  auto it = ports_.find(path);
-  if (it != ports_.end()) {
-    it->second.info.tx_bytes += total_written;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (PortSlot* p = find_port(path)) p->info.tx_bytes += total_written;
   }
+  end_use(path);
   return total_written;
 }
 
 bool SerialMux::send_break(const std::string& path, uint32_t duration_ms) {
   if (duration_ms < 50) duration_ms = 50;
   if (duration_ms > 3000) duration_ms = 3000;
-  WlcSerialPortBackend* backend = nullptr;
-  {
-    std::lock_guard<std::mutex> lk(mu_);
-    auto it = ports_.find(path);
-    if (it == ports_.end() || !it->second.backend) return false;
-    backend = it->second.backend;
-  }
-  bool ok = backend->send_break(duration_ms);
+  WlcSerialPortBackend* backend = use_port(path);
+  if (!backend) return false;
+  const bool ok = backend->send_break(duration_ms);
   if (ok) {
     std::lock_guard<std::mutex> lk(mu_);
-    auto it = ports_.find(path);
-    if (it != ports_.end()) it->second.info.break_count += 1;
+    if (PortSlot* p = find_port(path)) p->info.break_count += 1;
   }
+  end_use(path);
   return ok;
 }
 
@@ -262,29 +277,26 @@ void SerialMux::record_rx_drop(const std::string& path, size_t dropped_bytes) {
 }
 
 void SerialMux::poll_all() {
-  struct PollTarget {
-    std::string path;
-    WlcSerialPortBackend* backend;
-  };
-  std::vector<PollTarget> targets;
+  std::vector<std::string> paths;
   {
     std::lock_guard<std::mutex> lk(mu_);
-    targets.reserve(ports_.size());
-    for (auto& kv : ports_) {
-      if (kv.second.backend && kv.second.backend->is_online()) {
-        targets.push_back({kv.first, kv.second.backend});
-      }
+    paths.reserve(ports_.size());
+    for (const auto& kv : ports_) {
+      if (!kv.second.leaving && kv.second.backend && kv.second.backend->is_online()) paths.push_back(kv.first);
     }
   }
   uint8_t buf[512];
-  for (const auto& t : targets) {
+  for (const std::string& path : paths) {
+    WlcSerialPortBackend* backend = use_port(path);
+    if (!backend) continue;
     // Catch up after a slow pass, but leave the other ports and tasks their turn.
     for (int i = 0; i < 8; i++) {
       uint32_t ferr = 0;
-      const size_t got = t.backend->poll_rx(buf, sizeof(buf), &ferr);
-      if (got > 0) ingest_rx(t.path, buf, got, ferr);
+      const size_t got = backend->poll_rx(buf, sizeof(buf), &ferr);
+      if (got > 0) ingest_rx(path, buf, got, ferr);
       if (got < sizeof(buf)) break;
     }
+    end_use(path);
   }
 }
 
@@ -322,15 +334,13 @@ size_t SerialMux::online_port_count() const {
 
 std::string SerialMux::resolve_port_or_default(const std::string& requested, const std::string& default_port) const {
   std::lock_guard<std::mutex> lk(mu_);
-  if (!requested.empty() && ports_.find(requested) != ports_.end()) {
+  if (!requested.empty() && find_port(requested)) {
     return requested;
   }
-  if (!default_port.empty() && ports_.find(default_port) != ports_.end()) {
+  if (!default_port.empty() && find_port(default_port)) {
     return default_port;
   }
-  if (!ports_.empty()) {
-    return ports_.begin()->first;
-  }
+  for (const auto& kv : ports_) if (!kv.second.leaving) return kv.first;
   return default_port;
 }
 

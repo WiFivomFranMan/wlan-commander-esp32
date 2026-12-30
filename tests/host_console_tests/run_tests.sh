@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FW_DIR="$(cd "$SCRIPT_DIR/../../firmware/wlc_admin_console" && pwd)"
-BIN="$SCRIPT_DIR/wlc_host_tests"
+BIN="${HOST_TEST_BIN:-$SCRIPT_DIR/wlc_host_tests}"
 
 python3 "$SCRIPT_DIR/../../scripts/make_web_assets.py" --check
 
