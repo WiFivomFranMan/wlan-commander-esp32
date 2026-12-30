@@ -69,7 +69,7 @@ lv_display_t* g_disp = nullptr;
 lv_obj_t* g_tabs = nullptr;
 
 constexpr size_t kBufLines = 20;  // in internal RAM, which is scarce: Bluetooth and USB need it
-alignas(4) uint8_t* g_buf = nullptr;  // one is enough, because Driver::draw() waits
+uint8_t* g_buf = nullptr;  // one is enough, because Driver::draw() waits
 #if WLC_SCREEN_DEBUG
 uint16_t* g_shadow = nullptr;  // a copy of the picture, for the dump over USB
 #endif
@@ -381,6 +381,10 @@ bool run_touch_calibration() {
   return saved;
 }
 
+lv_obj_t* g_pressed_choice = nullptr;
+bool more_bar_at(int32_t x, int32_t y);
+void more_bar_tapped();
+
 #if WLC_SCREEN_DEBUG
 struct FakeTouch { int x1, y1, x2, y2; uint32_t start, ms; };
 FakeTouch g_fake{};
@@ -391,6 +395,23 @@ void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
   int32_t rx = 0, ry = 0, x = 0, y = 0;
   bool pressed = g_board->touch(rx, ry);
   if (pressed) cal_map(rx, ry, x, y);
+  // Touch chips miss single readings while a finger is down. Without this a gap is a tap, and
+  // scrolling opens whatever is under the finger.
+  static uint32_t contact_ms = 0;
+  static int32_t contact_x = 0, contact_y = 0;
+  static bool in_contact = false;
+  if (pressed) {
+    contact_ms = millis();
+    contact_x = x;
+    contact_y = y;
+    in_contact = true;
+  } else if (in_contact && millis() - contact_ms < 60) {
+    pressed = true;
+    x = contact_x;
+    y = contact_y;
+  } else {
+    in_contact = false;
+  }
 #if WLC_SCREEN_DEBUG
   if (g_fake_active) {
     const uint32_t t = millis() - g_fake.start;
@@ -401,13 +422,20 @@ void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
     if (!pressed) g_fake_active = false;
   }
 #endif
-  // Holding anywhere for 8 s starts calibration, even if taps land in the
-  // wrong place.
-  if (pressed) {
-    if (!g_hold_start_ms) g_hold_start_ms = millis();
+  // Holding still for 8 s starts calibration, even if taps land in the wrong place. A finger that
+  // moves is scrolling: it must never be cut off, however slow it is.
+  static int32_t hold_x = 0, hold_y = 0;
+  const bool may_hold = !g_board->touch_is_calibrated();
+  if (pressed && may_hold) {
+    if (!g_hold_start_ms || std::abs(x - hold_x) > 12 || std::abs(y - hold_y) > 12) {
+      g_hold_start_ms = millis();
+      hold_x = x;
+      hold_y = y;
+    }
     // A long hold is not a tap: stop it from pressing the button under the finger.
-    if (millis() - g_hold_start_ms >= 1500 && g_indev) lv_indev_wait_release(g_indev);
-    if (millis() - g_hold_start_ms >= kHoldToCalibrateMs) {
+    const bool scrolling = g_indev && lv_indev_get_scroll_obj(g_indev);
+    if (!scrolling && millis() - g_hold_start_ms >= 1500 && g_indev) lv_indev_wait_release(g_indev);
+    if (!scrolling && millis() - g_hold_start_ms >= kHoldToCalibrateMs) {
       g_hold_ask_requested = true;
       g_hold_start_ms = 0;
     }
@@ -426,6 +454,27 @@ void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
     data->state = LV_INDEV_STATE_RELEASED;
     return;
   }
+  // A finger that has travelled is never a tap, also where nothing is left to scroll. LVGL starts
+  // scrolling after 10 pixels; in the live view the drag itself is the action.
+  static int32_t down_x = 0, down_y = 0;
+  static bool was_down = false, travelled = false, on_more = false;
+  if (pressed && !was_down) {
+    down_x = x;
+    down_y = y;
+    travelled = false;
+    on_more = more_bar_at(x, y);
+    g_pressed_choice = nullptr;
+  } else if (pressed && !travelled && std::abs(x - down_x) + std::abs(y - down_y) > 24) {
+    travelled = true;
+    // Choice buttons take the lifted finger as a choice even after scrolling: tell them it is off.
+    if (g_pressed_choice) lv_obj_send_event(g_pressed_choice, LV_EVENT_PRESS_LOST, nullptr);
+    g_pressed_choice = nullptr;
+    if (!wlc::ui::live_is_open() && g_indev && !lv_indev_get_scroll_obj(g_indev)) lv_indev_wait_release(g_indev);
+  } else if (!pressed && was_down && on_more && !travelled) {
+    if (g_indev) lv_indev_wait_release(g_indev);  // nothing below the bar gets this tap
+    more_bar_tapped();
+  }
+  was_down = pressed;
   if (pressed) {
     data->state = LV_INDEV_STATE_PRESSED;
     data->point.x = x;
@@ -500,7 +549,8 @@ lv_obj_t* make_button_outline(lv_obj_t* parent, const char* text, lv_event_cb_t 
 lv_obj_t* make_segment(lv_obj_t* parent, const char* const* map, uint32_t selected, lv_event_cb_t cb) {
   lv_obj_t* m = lv_buttonmatrix_create(parent);
   lv_buttonmatrix_set_map(m, map);
-  lv_buttonmatrix_set_button_ctrl_all(m, LV_BUTTONMATRIX_CTRL_CHECKABLE);
+  // CLICK_TRIG: chosen when the finger lifts. At the first touch, scrolling would change settings.
+  lv_buttonmatrix_set_button_ctrl_all(m, (lv_buttonmatrix_ctrl_t)(LV_BUTTONMATRIX_CTRL_CHECKABLE | LV_BUTTONMATRIX_CTRL_CLICK_TRIG));
   lv_buttonmatrix_set_one_checked(m, true);
   lv_buttonmatrix_set_button_ctrl(m, selected, LV_BUTTONMATRIX_CTRL_CHECKED);
   lv_obj_set_size(m, lv_pct(100), 52);
@@ -516,6 +566,8 @@ lv_obj_t* make_segment(lv_obj_t* parent, const char* const* map, uint32_t select
   lv_obj_set_style_bg_color(m, kAccent, LV_PART_ITEMS | LV_STATE_CHECKED);
   lv_obj_set_style_text_color(m, kBg, LV_PART_ITEMS | LV_STATE_CHECKED);
   if (cb) lv_obj_add_event_cb(m, cb, LV_EVENT_VALUE_CHANGED, nullptr);
+  lv_obj_add_event_cb(m, [](lv_event_t* e) { g_pressed_choice = (lv_obj_t*)lv_event_get_target(e); }, LV_EVENT_PRESSED, nullptr);
+  lv_obj_add_event_cb(m, [](lv_event_t*) { g_pressed_choice = nullptr; }, LV_EVENT_DELETE, nullptr);
   return m;
 }
 
@@ -729,7 +781,7 @@ void require_boot(const std::string& what, const std::string& bullets, std::func
   std::string text = what + "\n" + bullets;
   const int pct = battery_pct_now();
   if (pct >= 0 && pct < 5) text += "\n- Battery is very low. The board may switch off.";
-  text += "\n\nPress the button marked BOOT on the board.";
+  text += "\nPress the button marked BOOT on the board.";
   set_text(g_boot_text, text);
   lv_bar_set_value(g_boot_bar, 100, LV_ANIM_OFF);
   show(g_boot_overlay, true);
@@ -751,8 +803,7 @@ void build_overlays() {
   lv_obj_set_style_border_width(g_toast, 6, 0);
   lv_obj_set_flex_flow(g_toast, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_style_pad_row(g_toast, 2, 0);
-  lv_obj_add_flag(g_toast, LV_OBJ_FLAG_CLICKABLE);  // tap to dismiss
-  lv_obj_add_event_cb(g_toast, [](lv_event_t*) { g_toast_until = 0; show(g_toast, false); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_remove_flag(g_toast, LV_OBJ_FLAG_CLICKABLE);  // it goes by itself and must not stop a finger
   g_toast_msg = make_label(g_toast, &lv_font_montserrat_16, kText, "");
   g_toast_code = make_label(g_toast, &lv_font_montserrat_16, kMuted, "");
   show(g_toast, false);
@@ -765,12 +816,13 @@ void build_overlays() {
   lv_obj_set_style_border_width(g_boot_overlay, 0, 0);
   lv_obj_set_style_bg_color(g_boot_overlay, kBg, 0);
   lv_obj_set_style_bg_opa(g_boot_overlay, LV_OPA_COVER, 0);
-  lv_obj_set_style_pad_all(g_boot_overlay, 16, 0);
-  lv_obj_set_style_pad_row(g_boot_overlay, 14, 0);
+  lv_obj_set_style_pad_all(g_boot_overlay, landscape() ? 12 : g_h < 480 ? 6 : 16, 0);
+  lv_obj_set_style_pad_row(g_boot_overlay, landscape() ? 8 : g_h < 480 ? 5 : 14, 0);
   lv_obj_set_flex_flow(g_boot_overlay, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(g_boot_overlay, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_remove_flag(g_boot_overlay, LV_OBJ_FLAG_SCROLLABLE);
-  make_label(g_boot_overlay, &lv_font_montserrat_28, kWarn, LV_SYMBOL_WARNING " Confirm");
+  const bool small = landscape() || g_h < 480;
+  make_label(g_boot_overlay, small ? &lv_font_montserrat_20 : &lv_font_montserrat_28, kWarn, LV_SYMBOL_WARNING " Confirm");
   g_boot_text = make_label(g_boot_overlay, &lv_font_montserrat_16, kText, "");
   g_boot_bar = lv_bar_create(g_boot_overlay);
   lv_obj_set_size(g_boot_bar, lv_pct(100), 10);
@@ -779,7 +831,7 @@ void build_overlays() {
   lv_obj_set_style_bg_color(g_boot_bar, kWarn, LV_PART_INDICATOR);
   g_boot_count = make_label(g_boot_overlay, &lv_font_montserrat_16, kMuted, "");
   lv_obj_t* spacer = lv_obj_create(g_boot_overlay);
-  lv_obj_set_size(spacer, 10, 24);
+  lv_obj_set_size(spacer, 10, small ? 1 : 24);
   lv_obj_set_style_bg_opa(spacer, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(spacer, 0, 0);
   make_button_outline(g_boot_overlay, "Cancel", boot_cancel);
@@ -922,6 +974,63 @@ void close_sub(lv_event_t* = nullptr) {
   show(g_sub, false);
 }
 
+// A bar at the bottom while a page goes on below the edge. Tapping it turns to the next part, so
+// that nobody has to find out that the page can be moved.
+lv_obj_t* g_more_bar = nullptr;
+
+lv_obj_t* page_shown() {
+  if (g_sub && !lv_obj_has_flag(g_sub, LV_OBJ_FLAG_HIDDEN)) return g_sub_body;
+  return g_tabs ? lv_obj_get_child(lv_tabview_get_content(g_tabs), lv_tabview_get_tab_active(g_tabs)) : nullptr;
+}
+
+void build_more_bar() {
+  g_more_bar = lv_obj_create(lv_screen_active());
+  lv_obj_set_style_radius(g_more_bar, 0, 0);
+  lv_obj_set_style_border_width(g_more_bar, 0, 0);
+  lv_obj_set_style_bg_color(g_more_bar, kBorder, 0);
+  // Not clickable: a finger that starts here must be able to move the page. touch_cb() sees the taps.
+  lv_obj_remove_flag(g_more_bar, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_remove_flag(g_more_bar, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t* l = lv_label_create(g_more_bar);
+  lv_obj_set_style_text_font(l, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(l, kText, 0);
+  lv_label_set_text(l, "More " LV_SYMBOL_DOWN);
+  lv_obj_center(l);
+  show(g_more_bar, false);
+}
+
+bool more_bar_at(int32_t x, int32_t y) {
+  if (!g_more_bar || lv_obj_has_flag(g_more_bar, LV_OBJ_FLAG_HIDDEN)) return false;
+  if (g_qr_open || g_boot_waiting) return false;  // something covers it
+  lv_area_t a;
+  lv_obj_get_coords(g_more_bar, &a);
+  return x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2;
+}
+
+void more_bar_tapped() {
+  lv_obj_t* page = page_shown();
+  if (!page) return;
+  const int32_t step = std::min<int32_t>(lv_obj_get_scroll_bottom(page), lv_obj_get_height(page) - 60);
+  if (step > 0) lv_obj_scroll_by(page, 0, -step, LV_ANIM_ON);
+}
+
+void poll_more_bar() {
+  lv_obj_t* page = page_shown();
+  const bool more = page && lv_obj_get_scroll_bottom(page) > 4 && !wlc::ui::live_is_open();
+  if (more) {
+    lv_area_t a;
+    lv_obj_get_coords(page, &a);
+    lv_obj_set_size(g_more_bar, lv_area_get_width(&a), 30);
+    lv_obj_set_pos(g_more_bar, a.x1, a.y2 - 29);
+    if (lv_obj_has_flag(g_more_bar, LV_OBJ_FLAG_HIDDEN)) {
+      show(g_more_bar, true);
+      lv_obj_move_foreground(g_more_bar);
+    }
+  } else {
+    show(g_more_bar, false);
+  }
+}
+
 lv_obj_t* open_sub(const char* title) {
   g_pin_text = nullptr;
   lv_obj_clean(g_sub_body);
@@ -929,6 +1038,7 @@ lv_obj_t* open_sub(const char* title) {
   g_sub_refresh = nullptr;
   show(g_sub, true);
   lv_obj_scroll_to_y(g_sub_body, 0, LV_ANIM_OFF);
+  show(g_more_bar, false);  // comes back above this page
   return g_sub_body;
 }
 
@@ -967,7 +1077,7 @@ void build_sub() {
   g_sub_title = lv_label_create(head);
   lv_obj_set_style_text_font(g_sub_title, &lv_font_montserrat_20, 0);
   lv_obj_set_style_text_color(g_sub_title, kText, 0);
-  lv_obj_set_width(g_sub_title, g_w - 112);
+  lv_obj_set_size(g_sub_title, g_w - 112, 24);
   lv_label_set_long_mode(g_sub_title, LV_LABEL_LONG_DOT);
   lv_obj_align(g_sub_title, LV_ALIGN_LEFT_MID, 104, 0);
 
@@ -1130,7 +1240,7 @@ void on_web_qr(lv_event_t*) {
 }
 
 void on_setup_link(lv_event_t*) {
-  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nUse only the Provision step.");
+  open_qr(kSetupUrl, "Open on a computer", "Setup page for Chrome or Edge.\nDo only step 2: Provision.");
 }
 
 void on_keep(lv_event_t*) {
@@ -1557,8 +1667,8 @@ void pick_usb(const char* role, const char* label) {
     return;
   }
   std::string what = std::string("Switch USB to ") + label + ".";
-  std::string bullets = "- The board restarts.\n- Keep the change on Home within 90 s, or the old setting returns.";
-  if (std::string(role) == "otg_host_vcp") bullets += "\n- The computer loses its USB link. Bluetooth keeps working.";
+  std::string bullets = "- The board restarts.\n- Then tap Keep on Home within 90 s, or it goes back.";
+  if (std::string(role) == "otg_host_vcp") bullets += "\n- The USB link to the computer ends. Bluetooth stays.";
   std::string patch = std::string("{\"usb_role\":\"") + role + "\"}";
   require_boot(what, bullets, [patch]() {
     if (stage(patch, false, "Restarting to switch USB mode...")) close_sub();
@@ -1584,7 +1694,7 @@ void pick_mode(const char* mode, const char* label) {
     return;
   }
   std::string what = std::string("Switch to ") + label + ".";
-  std::string bullets = "- Keep the change on Home within 90 s, or the old setting returns.";
+  std::string bullets = "- Then tap Keep on Home within 90 s, or it goes back.";
   if (std::string(mode) != "usb_ble") bullets += "\n- Wi-Fi turns on and shares the radio with Bluetooth.";
   std::string patch = std::string("{\"deployment_mode\":\"") + mode + "\"}";
   require_boot(what, bullets, [patch]() {
@@ -1693,11 +1803,11 @@ void refresh_setup() {
     set_text(g_setup_text, LV_SYMBOL_OK " Set up.\n\nTo add it to the app, tap Show pairing QR and scan it.");
   } else {
     set_text(g_setup_text,
-             "Not set up yet.\n\n"
-             "1. Plug USB-C into a computer.\n"
-             "2. Open the setup page in Chrome or Edge. Tap Show setup link to scan it.\n"
-             "3. Run only Provision. Pick the USB role for a laptop or phone (198.18.42.1), not USB host.\n"
-             "4. Come back. Tap Show pairing QR.");
+             "Not set up yet.\n"
+             "1. Connect USB-C to a computer.\n"
+             "2. Open the setup page in Chrome or Edge.\n"
+             "3. Do only step 2 there: Provision.\n"
+             "4. Come back here for the pairing code.");
   }
 }
 void open_setup_page(lv_event_t*) {
@@ -1705,10 +1815,8 @@ void open_setup_page(lv_event_t*) {
   g_setup_text = make_label(b, &lv_font_montserrat_20, kText, "");
   refresh_setup();
   g_sub_refresh = refresh_setup;
-  make_label(b, &lv_font_montserrat_16, kMuted, ("Serial " + g_last.serial).c_str());
-  if (!g_last.provisioned) make_button(b, "Show setup link", on_setup_link);
-  lv_obj_t* q = make_button(b, "Show pairing QR", on_pairing_qr);
-  set_button_inactive(q, !g_last.provisioned);
+  if (g_last.provisioned) make_button(b, "Show pairing QR", on_pairing_qr);
+  else make_button(b, "Show setup link", on_setup_link);
 }
 
 // ----- More: Calibrate, Reboot -----
@@ -1856,7 +1964,7 @@ void build_ui() {
   g_host_lbl = lv_label_create(bar);
   lv_obj_set_style_text_font(g_host_lbl, &lv_font_montserrat_16, 0);
   lv_obj_set_style_text_color(g_host_lbl, kText, 0);
-  lv_obj_set_width(g_host_lbl, g_w - 110);
+  lv_obj_set_size(g_host_lbl, g_w - 110, 20);  // one line: long names end in dots
   lv_label_set_long_mode(g_host_lbl, LV_LABEL_LONG_DOT);  // never push the battery off
   lv_label_set_text(g_host_lbl, "");
   lv_obj_align(g_host_lbl, LV_ALIGN_LEFT_MID, 0, 0);
@@ -1965,15 +2073,17 @@ void build_ui() {
   make_row(more, LV_SYMBOL_LIST "  Device info", open_info_page);
   make_row(more, LV_SYMBOL_SETTINGS "  Setup and pairing", open_setup_page);
   make_row(more, LV_SYMBOL_EDIT "  Calibrate touch", on_calibrate);
-  make_label(more, &lv_font_montserrat_16, kMuted,
-             "If taps land in the wrong place, hold a finger on the screen for 8 seconds.");
+  if (!g_board->touch_is_calibrated()) {
+    make_label(more, &lv_font_montserrat_16, kMuted,
+               "If taps land in the wrong place, hold a finger still on the screen for 8 seconds.");
+  }
   make_row(more, LV_SYMBOL_REFRESH "  Restart", on_reboot);
 
   build_sub();
 
   g_pend_strip = lv_button_create(scr);
-  lv_obj_set_size(g_pend_strip, g_w, 34);
-  lv_obj_set_pos(g_pend_strip, 0, 32);
+  lv_obj_set_size(g_pend_strip, g_w, 32);  // over the status bar: below it would cover Back
+  lv_obj_set_pos(g_pend_strip, 0, 0);
   lv_obj_set_style_radius(g_pend_strip, 0, 0);
   lv_obj_set_style_shadow_width(g_pend_strip, 0, 0);
   lv_obj_set_style_bg_color(g_pend_strip, kWarn, 0);
@@ -1987,6 +2097,7 @@ void build_ui() {
   lv_obj_center(g_pend_strip_lbl);
   show(g_pend_strip, false);
 
+  build_more_bar();
   wlc::ui::live_build(g_w, g_h);
   build_qr_overlay();
   build_overlays();
@@ -2148,6 +2259,7 @@ void poll() {
   // Stay awake while something needs the user's eyes.
   const bool finding = poll_find_me(now);
   poll_live_lock(now);
+  poll_more_bar();
   wlc::ui::live_poll(g_screen != ScreenState::Off);
 
   // The side button wakes the screen, or switches it off.
