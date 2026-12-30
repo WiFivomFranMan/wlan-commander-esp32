@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -62,8 +63,15 @@ class FlightRecorder {
   bool shred_and_clear();
 
  private:
-  void append_ram(const std::string& formatted);
+  void record_line_locked(const std::string& port, const std::string& line, uint64_t timestamp_ms);
+  void append_ram_locked(const std::string& formatted);
+  void flush_with_io_lock();
 
+  // Lock hierarchy: `io_mu_` -> `mu_`. `mu_` is a pure RAM leaf lock and is NEVER held
+  // across `storage_->*` LittleFS/flash calls; `record()` takes `mu_` only and uses
+  // non-blocking `try_to_lock` on `io_mu_` when opportune so UART/USB/mesh RX never stalls.
+  mutable std::mutex io_mu_;
+  mutable std::mutex mu_;
   WlcLogStorage* storage_ = nullptr;
   size_t ram_ring_bytes_;
   size_t persist_slot_bytes_;

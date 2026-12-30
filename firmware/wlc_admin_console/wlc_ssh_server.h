@@ -29,6 +29,7 @@ struct SshServerDeps {
   ControlRpc* rpc = nullptr;
   LoginRateLimiter* rate_limiter = nullptr;
   std::function<void(uint32_t)> on_identify;
+  uint32_t userauth_timeout_ms = 60000;
 };
 
 class SshServer {
@@ -55,9 +56,10 @@ class SshServer {
 
   SshServerDeps deps_;
   std::atomic<bool> running_{false};
+  std::atomic<bool> accept_active_{false};
   std::atomic<uint16_t> bound_port_{0};
   std::atomic<int> active_sessions_{0};
-  int listen_fd_ = -1;
+  std::atomic<int> listen_fd_{-1};
 
 #if WLC_TARGET_HOST
   std::thread accept_thread_;
@@ -70,5 +72,6 @@ class SshServer {
 
 // Exposed helper for unit testing picocom command parsing
 bool parse_picocom_exec_command(const std::string& cmd, uint32_t& out_baud, std::string& out_port);
+bool enable_ssh_socket_keepalive(int fd);
 
 }  // namespace wlc

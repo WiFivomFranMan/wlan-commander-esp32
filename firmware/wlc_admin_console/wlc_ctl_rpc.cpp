@@ -38,7 +38,7 @@ bool ControlRpc::can_operator(const RpcContext& ctx) {
 }
 
 std::string ControlRpc::format_status_line(uint64_t now_ms) const {
-  const auto& c = cfg_->active();
+  const ConfigStore::LoopState ls = cfg_->loop_state();
   size_t ports = mux_ ? mux_->online_port_count() : 0;
   size_t mesh_peers = effects_.get_mesh_peer_count ? effects_.get_mesh_peer_count() : 0;
   uint32_t pending_sec = cfg_->pending_confirm_remaining_sec(now_ms);
@@ -51,11 +51,11 @@ std::string ControlRpc::format_status_line(uint64_t now_ms) const {
                 WLC_PRODUCT_NAME,
                 WLC_FW_VERSION,
                 device_serial_hex().c_str(),
-                c.deployment_mode.c_str(),
-                c.security_tier.c_str(),
+                ls.deployment_mode,
+                ls.security_tier,
                 // prov=1: provisioned. A flasher reads it before a full install, which erases
                 // NVS and with it the board's keys, host key and settings.
-                c.provisioned ? 1 : 0,
+                ls.provisioned ? 1 : 0,
                 ports,
                 mesh_peers,
                 static_cast<unsigned int>(pending_sec),
@@ -121,9 +121,13 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     resp.set("ports_online", JsonValue::make_int(mux_ ? static_cast<int64_t>(mux_->online_port_count()) : 0));
     resp.set("mesh_peers", JsonValue::make_int(effects_.get_mesh_peer_count ? static_cast<int64_t>(effects_.get_mesh_peer_count()) : 0));
     resp.set("status_line", JsonValue::make_string(format_status_line(ctx.now_ms)));
-    if (cfg_->host_keypair().valid) {
-      resp.set("host_ssh_pubkey", JsonValue::make_string(format_openssh_ed25519_pubkey(cfg_->host_keypair().pk.data(), c.hostname)));
-      resp.set("host_ssh_fingerprint", JsonValue::make_string(format_ssh_sha256_fingerprint(cfg_->host_keypair().pk.data())));
+    {
+      Ed25519Keypair hk = cfg_->host_keypair();
+      if (hk.valid) {
+        resp.set("host_ssh_pubkey", JsonValue::make_string(format_openssh_ed25519_pubkey(hk.pk.data(), c.hostname)));
+        resp.set("host_ssh_fingerprint", JsonValue::make_string(format_ssh_sha256_fingerprint(hk.pk.data())));
+      }
+      hk.clear();
     }
     if (effects_.get_network_summary) {
       resp.set("network", JsonValue::make_string(effects_.get_network_summary()));
@@ -154,12 +158,13 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     // (zero-TOFU), so `serial`, `ssh_fingerprint` and `ssh_host_key` are required by
     // web-installer/scripts/wlc-s3-provision.mjs. `host_ssh_fingerprint` is kept for
     // existing readers.
-    const uint8_t* host_pk = cfg_->host_keypair().pk.data();
-    const std::string fp = format_ssh_sha256_fingerprint(host_pk);
+    Ed25519Keypair hk = cfg_->host_keypair();
+    const std::string fp = format_ssh_sha256_fingerprint(hk.pk.data());
     resp.set("serial", JsonValue::make_string(device_serial_hex()));
     resp.set("ssh_fingerprint", JsonValue::make_string(fp));
-    resp.set("ssh_host_key", JsonValue::make_string(format_openssh_ed25519_pubkey(host_pk)));
+    resp.set("ssh_host_key", JsonValue::make_string(format_openssh_ed25519_pubkey(hk.pk.data())));
     resp.set("host_ssh_fingerprint", JsonValue::make_string(fp));
+    hk.clear();
     return resp.dump();
   }
 
@@ -241,6 +246,7 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
         pj.set("suggested_baud", JsonValue::make_int(p.suggested_baud));
         pj.set("rx_bytes", JsonValue::make_int(static_cast<int64_t>(p.rx_bytes)));
         pj.set("tx_bytes", JsonValue::make_int(static_cast<int64_t>(p.tx_bytes)));
+        pj.set("rx_dropped_bytes", JsonValue::make_int(static_cast<int64_t>(p.rx_dropped_bytes)));
         pj.set("break_count", JsonValue::make_int(p.break_count));
         arr.push(std::move(pj));
       }

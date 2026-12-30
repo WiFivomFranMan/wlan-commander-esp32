@@ -245,6 +245,15 @@ void SerialMux::ingest_rx(const std::string& path, const uint8_t* data, size_t l
   }
 }
 
+void SerialMux::record_rx_drop(const std::string& path, size_t dropped_bytes) {
+  if (dropped_bytes == 0) return;
+  std::lock_guard<std::mutex> lk(mu_);
+  auto it = ports_.find(path);
+  if (it != ports_.end()) {
+    it->second.info.rx_dropped_bytes += dropped_bytes;
+  }
+}
+
 void SerialMux::poll_all() {
   struct PollTarget {
     std::string path;

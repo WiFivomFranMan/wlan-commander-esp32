@@ -34,6 +34,7 @@ struct SerialPortInfo {
   uint32_t suggested_baud = 0;
   uint64_t rx_bytes = 0;
   uint64_t tx_bytes = 0;
+  uint64_t rx_dropped_bytes = 0;
   uint32_t break_count = 0;
 };
 
@@ -85,6 +86,7 @@ class SerialMux {
 
   // Feed RX bytes from external/async backends (e.g., USB-OTG VCP or ESP-NOW mesh)
   void ingest_rx(const std::string& path, const uint8_t* data, size_t len, uint32_t framing_errors = 0);
+  void record_rx_drop(const std::string& path, size_t dropped_bytes);
 
   // Poll synchronous backends (hardware UARTs / host test mocks)
   void poll_all();

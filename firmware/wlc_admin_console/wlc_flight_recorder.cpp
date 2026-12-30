@@ -211,10 +211,12 @@ FlightRecorder::FlightRecorder(WlcLogStorage* storage, size_t ram_ring_bytes, si
       persist_slot_bytes_(persist_slot_bytes) {}
 
 void FlightRecorder::set_storage(WlcLogStorage* storage) {
+  std::lock_guard<std::mutex> io_lk(io_mu_);
+  std::lock_guard<std::mutex> lk(mu_);
   storage_ = storage;
 }
 
-void FlightRecorder::append_ram(const std::string& formatted) {
+void FlightRecorder::append_ram_locked(const std::string& formatted) {
   if (formatted.empty()) return;
   ram_ring_ += formatted;
   if (ram_ring_.size() > ram_ring_bytes_) {
@@ -228,93 +230,146 @@ void FlightRecorder::append_ram(const std::string& formatted) {
   }
   pending_flush_ += formatted;
   total_recorded_bytes_ += formatted.size();
-  if (pending_flush_.size() >= kFlushBytes) {
-    flush();
-  }
 }
 
-void FlightRecorder::record(const std::string& port, const uint8_t* data, size_t len, uint64_t timestamp_ms) {
-  if (!data || len == 0) return;
-  if (line_port_ != port && !line_buf_.empty()) {
-    record_line(line_port_, line_buf_, line_ts_ms_);
-    line_buf_.clear();
-  }
-  line_port_ = port;
-  if (line_buf_.empty()) line_ts_ms_ = timestamp_ms;
-
-  for (size_t i = 0; i < len; ++i) {
-    char c = static_cast<char>(data[i]);
-    if (c == '\r') continue;
-    if (c == '\n') {
-      record_line(port, line_buf_, line_ts_ms_);
-      line_buf_.clear();
-      line_ts_ms_ = timestamp_ms;
-    } else {
-      // Sanitize control chars except tab/ESC
-      unsigned char uc = static_cast<unsigned char>(c);
-      if (uc >= 0x20 || uc == '\t' || uc == 0x1B) {
-        line_buf_.push_back(c);
-      }
-      if (line_buf_.size() >= 512) {
-        record_line(port, line_buf_, line_ts_ms_);
-        line_buf_.clear();
-        line_ts_ms_ = timestamp_ms;
-      }
-    }
-  }
-}
-
-void FlightRecorder::record_line(const std::string& port, const std::string& line, uint64_t timestamp_ms) {
+void FlightRecorder::record_line_locked(const std::string& port, const std::string& line, uint64_t timestamp_ms) {
   char hdr[96];
   std::snprintf(hdr, sizeof(hdr), "[%llu|%s] ",
                 static_cast<unsigned long long>(timestamp_ms),
                 port.c_str());
   std::string entry = std::string(hdr) + line + "\n";
-  append_ram(entry);
+  append_ram_locked(entry);
+}
+
+void FlightRecorder::record(const std::string& port, const uint8_t* data, size_t len, uint64_t timestamp_ms) {
+  if (!data || len == 0) return;
+  bool want_flush = false;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (line_port_ != port && !line_buf_.empty()) {
+      record_line_locked(line_port_, line_buf_, line_ts_ms_);
+      line_buf_.clear();
+    }
+    line_port_ = port;
+    if (line_buf_.empty()) line_ts_ms_ = timestamp_ms;
+
+    for (size_t i = 0; i < len; ++i) {
+      char c = static_cast<char>(data[i]);
+      if (c == '\r') continue;
+      if (c == '\n') {
+        record_line_locked(port, line_buf_, line_ts_ms_);
+        line_buf_.clear();
+        line_ts_ms_ = timestamp_ms;
+      } else {
+        // Sanitize control chars except tab/ESC
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (uc >= 0x20 || uc == '\t' || uc == 0x1B) {
+          line_buf_.push_back(c);
+        }
+        if (line_buf_.size() >= 512) {
+          record_line_locked(port, line_buf_, line_ts_ms_);
+          line_buf_.clear();
+          line_ts_ms_ = timestamp_ms;
+        }
+      }
+    }
+    want_flush = (storage_ != nullptr && pending_flush_.size() >= kFlushBytes);
+  }
+  if (want_flush) {
+    std::unique_lock<std::mutex> io_lk(io_mu_, std::try_to_lock);
+    if (io_lk.owns_lock()) {
+      flush_with_io_lock();
+    }
+  }
+}
+
+void FlightRecorder::record_line(const std::string& port, const std::string& line, uint64_t timestamp_ms) {
+  bool want_flush = false;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    record_line_locked(port, line, timestamp_ms);
+    want_flush = (storage_ != nullptr && pending_flush_.size() >= kFlushBytes);
+  }
+  if (want_flush) {
+    std::unique_lock<std::mutex> io_lk(io_mu_, std::try_to_lock);
+    if (io_lk.owns_lock()) {
+      flush_with_io_lock();
+    }
+  }
+}
+
+void FlightRecorder::flush_with_io_lock() {
+  WlcLogStorage* storage = nullptr;
+  std::string chunk;
+  std::string slot;
+  size_t max_slot = 0;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (pending_flush_.empty() || !storage_) return;
+    storage = storage_;
+    slot = active_slot_;
+    max_slot = persist_slot_bytes_;
+    chunk.swap(pending_flush_);
+  }
+  // Flash / LittleFS I/O runs with `mu_` released so `record()` never blocks on flash.
+  if (!storage->append_chunk(slot,
+                             reinterpret_cast<const uint8_t*>(chunk.data()),
+                             chunk.size(),
+                             max_slot)) {
+    slot = (slot == "log_a") ? "log_b" : "log_a";
+    storage->remove_file(slot);
+    storage->append_chunk(slot,
+                          reinterpret_cast<const uint8_t*>(chunk.data()),
+                          chunk.size(),
+                          max_slot);
+    std::lock_guard<std::mutex> lk(mu_);
+    active_slot_ = slot;
+  }
 }
 
 void FlightRecorder::flush() {
-  if (pending_flush_.empty() || !storage_) return;
-  if (!storage_->append_chunk(active_slot_,
-                              reinterpret_cast<const uint8_t*>(pending_flush_.data()),
-                              pending_flush_.size(),
-                              persist_slot_bytes_)) {
-    // Go on in the other slot, on top of what it held
-    active_slot_ = (active_slot_ == "log_a") ? "log_b" : "log_a";
-    storage_->remove_file(active_slot_);
-    storage_->append_chunk(active_slot_,
-                           reinterpret_cast<const uint8_t*>(pending_flush_.data()),
-                           pending_flush_.size(),
-                           persist_slot_bytes_);
-  }
-  pending_flush_.clear();
+  std::lock_guard<std::mutex> io_lk(io_mu_);
+  flush_with_io_lock();
 }
 
 std::string FlightRecorder::read_tail(size_t max_bytes, const std::string& port_filter) const {
+  std::lock_guard<std::mutex> io_lk(io_mu_);
+  WlcLogStorage* storage = nullptr;
+  std::string slot;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    storage = storage_;
+    slot = active_slot_;
+  }
+
   std::string combined;
-  if (storage_) {
-    std::string older = (active_slot_ == "log_a") ? "log_b" : "log_a";
+  if (storage) {
+    std::string older = (slot == "log_a") ? "log_b" : "log_a";
     std::vector<uint8_t> buf;
-    if (storage_->read_file(older, buf) && !buf.empty()) {
+    if (storage->read_file(older, buf) && !buf.empty()) {
       combined.append(reinterpret_cast<const char*>(buf.data()), buf.size());
     }
     buf.clear();
-    if (storage_->read_file(active_slot_, buf) && !buf.empty()) {
+    if (storage->read_file(slot, buf) && !buf.empty()) {
       combined.append(reinterpret_cast<const char*>(buf.data()), buf.size());
     }
-    if (!pending_flush_.empty()) {
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (storage && !pending_flush_.empty()) {
       combined += pending_flush_;
     }
-  }
-  if (combined.empty()) {
-    combined = ram_ring_;
-  }
-  if (!line_buf_.empty()) {
-    char hdr[96];
-    std::snprintf(hdr, sizeof(hdr), "[%llu|%s] ",
-                  static_cast<unsigned long long>(line_ts_ms_),
-                  line_port_.c_str());
-    combined += std::string(hdr) + line_buf_ + "\n";
+    if (combined.empty()) {
+      combined = ram_ring_;
+    }
+    if (!line_buf_.empty()) {
+      char hdr[96];
+      std::snprintf(hdr, sizeof(hdr), "[%llu|%s] ",
+                    static_cast<unsigned long long>(line_ts_ms_),
+                    line_port_.c_str());
+      combined += std::string(hdr) + line_buf_ + "\n";
+    }
   }
 
   if (!port_filter.empty()) {
@@ -345,36 +400,46 @@ std::string FlightRecorder::read_tail(size_t max_bytes, const std::string& port_
 }
 
 size_t FlightRecorder::total_bytes() const {
-  size_t sz = 0;
-  if (storage_) {
-    size_t a = 0, b = 0;
-    storage_->file_size("log_a", a);
-    storage_->file_size("log_b", b);
-    sz = a + b + pending_flush_.size();
-  } else {
-    sz = ram_ring_.size();
+  std::lock_guard<std::mutex> io_lk(io_mu_);
+  WlcLogStorage* storage = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    storage = storage_;
   }
+  size_t a = 0, b = 0;
+  if (storage) {
+    storage->file_size("log_a", a);
+    storage->file_size("log_b", b);
+  }
+  std::lock_guard<std::mutex> lk(mu_);
+  size_t sz = storage ? (a + b + pending_flush_.size()) : ram_ring_.size();
   return std::max(sz, total_recorded_bytes_);
 }
 
 bool FlightRecorder::shred_and_clear() {
-  if (!ram_ring_.empty()) {
-    secure_zero(&ram_ring_[0], ram_ring_.size());
-    ram_ring_.clear();
+  std::lock_guard<std::mutex> io_lk(io_mu_);
+  WlcLogStorage* storage = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    storage = storage_;
+    if (!ram_ring_.empty()) {
+      secure_zero(&ram_ring_[0], ram_ring_.size());
+      ram_ring_.clear();
+    }
+    if (!pending_flush_.empty()) {
+      secure_zero(&pending_flush_[0], pending_flush_.size());
+      pending_flush_.clear();
+    }
+    if (!line_buf_.empty()) {
+      secure_zero(&line_buf_[0], line_buf_.size());
+      line_buf_.clear();
+    }
+    total_recorded_bytes_ = 0;
   }
-  if (!pending_flush_.empty()) {
-    secure_zero(&pending_flush_[0], pending_flush_.size());
-    pending_flush_.clear();
-  }
-  if (!line_buf_.empty()) {
-    secure_zero(&line_buf_[0], line_buf_.size());
-    line_buf_.clear();
-  }
-  total_recorded_bytes_ = 0;
   bool ok = true;
-  if (storage_) {
-    ok &= storage_->shred_file("log_a");
-    ok &= storage_->shred_file("log_b");
+  if (storage) {
+    ok &= storage->shred_file("log_a");
+    ok &= storage->shred_file("log_b");
   }
   return ok;
 }

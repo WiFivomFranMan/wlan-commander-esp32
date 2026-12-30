@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 
 #if !WLC_TARGET_HOST
   #include <Preferences.h>
@@ -69,7 +70,7 @@ bool is_hex_64(const std::string& s) {
 DeviceConfig parse_config_json(const JsonValue& j, const DeviceConfig& base) {
   DeviceConfig out = base;
   std::string dummy;
-  out.apply_patch(j, dummy);
+  out.apply_patch(j, dummy, /*allow_internal=*/true);
   return out;
 }
 
@@ -141,10 +142,17 @@ JsonValue DeviceConfig::to_json(bool redact_secrets) const {
   return j;
 }
 
-bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out) {
+bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, bool allow_internal) {
   if (!patch.is_object()) {
     error_out = "config_must_be_object";
     return false;
+  }
+
+  if (!allow_internal) {
+    if (patch.get("provisioned") || patch.get("admin_pw_hash") || patch.get("smarthands_pw_hash")) {
+      error_out = "internal_field_not_patchable";
+      return false;
+    }
   }
 
   if (const auto* v = patch.get("provisioned")) {
@@ -481,6 +489,7 @@ bool NvsKvBackend::get_string(const std::string& key, std::string& out) {
 }
 
 bool NvsKvBackend::put_string(const std::string& key, const std::string& val) {
+  if (val.size() > ConfigStore::kMaxNvsConfigBytes) return false;
   Preferences p;
   if (!p.begin("wlc_cfg", false)) return false;
   size_t w = p.putString(key.c_str(), val.c_str());
@@ -512,8 +521,68 @@ ConfigStore::ConfigStore(WlcKvBackend* kv, FlightRecorder* flight_log)
 }
 
 void ConfigStore::set_backends(WlcKvBackend* kv, FlightRecorder* flight_log) {
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  std::lock_guard<std::mutex> lk(mu_);
   kv_ = kv;
   flight_log_ = flight_log;
+}
+
+ConfigStore::LoopState ConfigStore::loop_state() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  LoopState ls;
+  ls.provisioned = cfg_active_.provisioned;
+  ls.stealth_led = cfg_active_.stealth_led;
+  ls.ble_long_range = cfg_active_.ble_long_range;
+  ls.pending_confirm = pending_confirm_;
+  ls.mesh_channel = cfg_active_.mesh_channel;
+  std::snprintf(ls.deployment_mode, sizeof(ls.deployment_mode), "%s", cfg_active_.deployment_mode.c_str());
+  std::snprintf(ls.security_tier, sizeof(ls.security_tier), "%s", cfg_active_.security_tier.c_str());
+  return ls;
+}
+
+DeviceConfig ConfigStore::active() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return cfg_active_;
+}
+
+DeviceConfig ConfigStore::known_good() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return cfg_known_good_;
+}
+
+Ed25519Keypair ConfigStore::host_keypair() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return host_kp_;
+}
+
+std::vector<AuthorizedKey> ConfigStore::parsed_authorized_keys() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return parsed_keys_;
+}
+
+bool ConfigStore::is_provisioned() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return cfg_active_.provisioned;
+}
+
+bool ConfigStore::has_pending_confirm() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return pending_confirm_;
+}
+
+std::string ConfigStore::pending_token() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return pending_token_;
+}
+
+bool ConfigStore::reboot_required_pending() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return reboot_required_;
+}
+
+void ConfigStore::clear_reboot_required() {
+  std::lock_guard<std::mutex> lk(mu_);
+  reboot_required_ = false;
 }
 
 void ConfigStore::init_defaults(DeviceConfig& cfg) const {
@@ -532,232 +601,355 @@ void ConfigStore::init_defaults(DeviceConfig& cfg) const {
 #endif
 }
 
-bool ConfigStore::ensure_host_keypair() {
+bool ConfigStore::ensure_host_keypair_kv(WlcKvBackend* kv, Ed25519Keypair& kp_out) {
   std::string pk_hex, sk_hex;
-  if (kv_ && kv_->get_string("host_pk", pk_hex) && kv_->get_string("host_sk", sk_hex)) {
+  if (kv && kv->get_string("host_pk", pk_hex) && kv->get_string("host_sk", sk_hex)) {
     std::vector<uint8_t> pk, sk;
     if (hex_decode(pk_hex, pk) && hex_decode(sk_hex, sk) && pk.size() == 32 && sk.size() == 64) {
-      std::copy(pk.begin(), pk.end(), host_kp_.pk.begin());
-      std::copy(sk.begin(), sk.end(), host_kp_.sk.begin());
-      host_kp_.valid = true;
+      std::copy(pk.begin(), pk.end(), kp_out.pk.begin());
+      std::copy(sk.begin(), sk.end(), kp_out.sk.begin());
+      kp_out.valid = true;
       secure_zero(sk.data(), sk.size());
       secure_zero(&sk_hex[0], sk_hex.size());
       return true;
     }
   }
-  if (!generate_ed25519_keypair(host_kp_)) return false;
-  if (kv_) {
-    kv_->put_string("host_pk", hex_encode(host_kp_.pk.data(), 32));
-    std::string sk_h = hex_encode(host_kp_.sk.data(), 64);
-    kv_->put_string("host_sk", sk_h);
+  if (!generate_ed25519_keypair(kp_out)) return false;
+  if (kv) {
+    kv->put_string("host_pk", hex_encode(kp_out.pk.data(), 32));
+    std::string sk_h = hex_encode(kp_out.sk.data(), 64);
+    kv->put_string("host_sk", sk_h);
     secure_zero(&sk_h[0], sk_h.size());
   }
   return true;
 }
 
-void ConfigStore::refresh_parsed_keys() {
-  parsed_keys_ = parse_authorized_keys(cfg_active_.authorized_keys_lines);
-}
-
 bool ConfigStore::load(uint64_t now_ms) {
+  std::lock_guard<std::mutex> wlk(write_mu_);
   crypto_init();
-  init_defaults(cfg_known_good_);
-  cfg_candidate_ = cfg_known_good_;
-  cfg_active_ = cfg_known_good_;
-  pending_confirm_ = false;
-  pending_token_.clear();
-  pending_deadline_ms_ = 0;
 
-  ensure_host_keypair();
+  WlcKvBackend* kv = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    kv = kv_;
+  }
 
-  if (kv_) {
+  DeviceConfig known_good, candidate, active_cfg;
+  init_defaults(known_good);
+  candidate = known_good;
+  active_cfg = known_good;
+  bool pend = false;
+  std::string tok;
+  uint64_t deadline = 0;
+
+  Ed25519Keypair kp;
+  ensure_host_keypair_kv(kv, kp);
+
+  if (kv) {
     std::string good_s;
-    if (kv_->get_string("cfg_good", good_s)) {
+    if (kv->get_string("cfg_good", good_s)) {
       JsonValue j;
       if (JsonValue::parse(good_s, j, 32768)) {
-        cfg_known_good_ = parse_config_json(j, cfg_known_good_);
+        known_good = parse_config_json(j, known_good);
       }
     }
 
     std::string pend_s, boot_s, cand_s, tok_s;
-    kv_->get_string("cand_pend", pend_s);
-    kv_->get_string("cand_boot", boot_s);
-    if (pend_s == "1" && kv_->get_string("cfg_cand", cand_s) && kv_->get_string("cand_tok", tok_s)) {
+    kv->get_string("cand_pend", pend_s);
+    kv->get_string("cand_boot", boot_s);
+    if (pend_s == "1" && kv->get_string("cfg_cand", cand_s) && kv->get_string("cand_tok", tok_s)) {
       JsonValue jc;
       if (boot_s == "1" && JsonValue::parse(cand_s, jc, 32768)) {
         // Boot once into candidate and arm 90s timer; clear cand_boot so a second unconfirmed reboot rolls back!
-        kv_->put_string("cand_boot", "0");
-        cfg_candidate_ = parse_config_json(jc, cfg_known_good_);
-        cfg_active_ = cfg_candidate_;
-        pending_confirm_ = true;
-        pending_token_ = tok_s;
-        pending_deadline_ms_ = now_ms + kConfirmWindowMs;
+        kv->put_string("cand_boot", "0");
+        candidate = parse_config_json(jc, known_good);
+        active_cfg = candidate;
+        pend = true;
+        tok = tok_s;
+        deadline = now_ms + kConfirmWindowMs;
       } else {
         // Unconfirmed across reboot -> automatic rollback to cfg_known_good!
-        clear_candidate_nvs();
-        cfg_active_ = cfg_known_good_;
+        clear_candidate_kv(kv);
+        active_cfg = known_good;
       }
     } else {
-      cfg_active_ = cfg_known_good_;
+      active_cfg = known_good;
     }
   }
 
-  refresh_parsed_keys();
+  std::vector<AuthorizedKey> keys = parse_authorized_keys(active_cfg.authorized_keys_lines);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_known_good_ = std::move(known_good);
+    cfg_candidate_ = std::move(candidate);
+    cfg_active_ = std::move(active_cfg);
+    host_kp_.clear();
+    host_kp_ = kp;
+    parsed_keys_ = std::move(keys);
+    pending_confirm_ = pend;
+    pending_token_ = std::move(tok);
+    pending_deadline_ms_ = deadline;
+  }
+  kp.clear();
   return true;
 }
 
-bool ConfigStore::save_known_good() {
-  if (!kv_) return true;
-  return kv_->put_string("cfg_good", cfg_known_good_.to_json(false).dump());
+bool ConfigStore::save_known_good_kv(WlcKvBackend* kv, const DeviceConfig& cfg) {
+  if (!kv) return true;
+  return kv->put_string("cfg_good", cfg.to_json(false).dump());
 }
 
-bool ConfigStore::save_candidate(bool boot_armed) {
-  if (!kv_) return true;
-  bool ok = kv_->put_string("cfg_cand", cfg_candidate_.to_json(false).dump());
-  ok &= kv_->put_string("cand_tok", pending_token_);
-  ok &= kv_->put_string("cand_pend", "1");
-  ok &= kv_->put_string("cand_boot", boot_armed ? "1" : "0");
+bool ConfigStore::save_candidate_kv(WlcKvBackend* kv, const DeviceConfig& cand, const std::string& token, bool boot_armed) {
+  if (!kv) return true;
+  bool ok = kv->put_string("cfg_cand", cand.to_json(false).dump());
+  ok &= kv->put_string("cand_tok", token);
+  ok &= kv->put_string("cand_pend", "1");
+  ok &= kv->put_string("cand_boot", boot_armed ? "1" : "0");
   return ok;
 }
 
-bool ConfigStore::clear_candidate_nvs() {
-  pending_confirm_ = false;
-  pending_token_.clear();
-  pending_deadline_ms_ = 0;
-  if (!kv_) return true;
-  bool ok = kv_->put_string("cand_pend", "0");
-  ok &= kv_->put_string("cand_boot", "0");
-  ok &= kv_->put_string("cand_tok", "");
-  ok &= kv_->put_string("cfg_cand", "");
+bool ConfigStore::clear_candidate_kv(WlcKvBackend* kv) {
+  if (!kv) return true;
+  bool ok = kv->put_string("cand_pend", "0");
+  ok &= kv->put_string("cand_boot", "0");
+  ok &= kv->put_string("cand_tok", "");
+  ok &= kv->put_string("cfg_cand", "");
   return ok;
 }
 
 uint32_t ConfigStore::pending_confirm_remaining_sec(uint64_t now_ms) const {
+  std::lock_guard<std::mutex> lk(mu_);
   if (!pending_confirm_ || now_ms >= pending_deadline_ms_) return 0;
   return static_cast<uint32_t>((pending_deadline_ms_ - now_ms + 999ULL) / 1000ULL);
 }
 
 bool ConfigStore::provision(const JsonValue& cfg_patch, std::string& error_out) {
-  DeviceConfig next = cfg_known_good_;
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  WlcKvBackend* kv = nullptr;
+  DeviceConfig next;
+  std::string prev_usb_role;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    kv = kv_;
+    next = cfg_known_good_;
+    prev_usb_role = cfg_active_.usb_role;
+  }
+
   next.provisioned = true;
   if (!next.apply_patch(cfg_patch, error_out)) return false;
   if (!next.validate(error_out)) return false;
+  if (next.to_json(false).dump().size() > kMaxNvsConfigBytes) {
+    error_out = "config_too_large: settings exceed the 3,999-byte storage limit; nothing was changed";
+    return false;
+  }
 
-  bool usb_changed = (next.usb_role != cfg_active_.usb_role);
-  cfg_known_good_ = next;
-  cfg_active_ = next;
-  clear_candidate_nvs();
-  if (!save_known_good()) {
+  // NVS flash writes run outside `mu_` so readers never block on flash.
+  if (!save_known_good_kv(kv, next)) {
     error_out = "nvs_write_failed";
     return false;
   }
-  if (usb_changed) reboot_required_ = true;
-  refresh_parsed_keys();
+  clear_candidate_kv(kv);
+
+  bool usb_changed = (next.usb_role != prev_usb_role);
+  std::vector<AuthorizedKey> keys = parse_authorized_keys(next.authorized_keys_lines);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_known_good_ = next;
+    cfg_candidate_ = next;
+    cfg_active_ = std::move(next);
+    parsed_keys_ = std::move(keys);
+    pending_confirm_ = false;
+    pending_token_.clear();
+    pending_deadline_ms_ = 0;
+    if (usb_changed) reboot_required_ = true;
+  }
   return true;
 }
 
 bool ConfigStore::stage_config(const JsonValue& patch, uint64_t now_ms,
                                std::string& out_token, bool& out_needs_reboot, std::string& error_out) {
-  DeviceConfig cand = cfg_known_good_;
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  WlcKvBackend* kv = nullptr;
+  DeviceConfig base;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    kv = kv_;
+    base = cfg_known_good_;
+  }
+
+  DeviceConfig cand = base;
   if (!cand.apply_patch(patch, error_out)) return false;
   if (!cand.validate(error_out)) return false;
+  if (cand.to_json(false).dump().size() > kMaxNvsConfigBytes) {
+    error_out = "config_too_large: settings exceed the 3,999-byte storage limit; nothing was changed";
+    return false;
+  }
 
   uint8_t tok_raw[12]{};
   random_bytes(tok_raw, sizeof(tok_raw));
   out_token = hex_encode(tok_raw, sizeof(tok_raw));
+  out_needs_reboot = (cand.usb_role != base.usb_role);
 
-  out_needs_reboot = (cand.usb_role != cfg_known_good_.usb_role);
-  cfg_candidate_ = cand;
-  cfg_active_ = cand;
-  pending_confirm_ = true;
-  pending_token_ = out_token;
-  pending_deadline_ms_ = now_ms + kConfirmWindowMs;
-  if (out_needs_reboot) reboot_required_ = true;
-
-  if (!save_candidate(out_needs_reboot)) {
-    cfg_active_ = cfg_known_good_;
-    clear_candidate_nvs();
+  if (!save_candidate_kv(kv, cand, out_token, out_needs_reboot)) {
+    clear_candidate_kv(kv);
     error_out = "nvs_stage_failed";
     return false;
   }
-  refresh_parsed_keys();
+
+  std::vector<AuthorizedKey> keys = parse_authorized_keys(cand.authorized_keys_lines);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_candidate_ = cand;
+    cfg_active_ = std::move(cand);
+    parsed_keys_ = std::move(keys);
+    pending_confirm_ = true;
+    pending_token_ = out_token;
+    pending_deadline_ms_ = now_ms + kConfirmWindowMs;
+    if (out_needs_reboot) reboot_required_ = true;
+  }
   return true;
 }
 
 bool ConfigStore::confirm_config(const std::string& token, std::string& error_out) {
-  if (!pending_confirm_) {
-    error_out = "no_pending_config";
-    return false;
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  WlcKvBackend* kv = nullptr;
+  DeviceConfig cand;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!pending_confirm_) {
+      error_out = "no_pending_config";
+      return false;
+    }
+    if (!constant_time_eq_str(token, pending_token_)) {
+      error_out = "invalid_confirm_token";
+      return false;
+    }
+    kv = kv_;
+    cand = cfg_candidate_;
   }
-  if (!constant_time_eq_str(token, pending_token_)) {
-    error_out = "invalid_confirm_token";
-    return false;
-  }
-  cfg_known_good_ = cfg_candidate_;
-  cfg_active_ = cfg_known_good_;
-  if (!save_known_good()) {
+
+  if (!save_known_good_kv(kv, cand)) {
     error_out = "nvs_commit_failed";
     return false;
   }
-  clear_candidate_nvs();
-  refresh_parsed_keys();
+  clear_candidate_kv(kv);
+
+  std::vector<AuthorizedKey> keys = parse_authorized_keys(cand.authorized_keys_lines);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_known_good_ = cand;
+    cfg_active_ = std::move(cand);
+    parsed_keys_ = std::move(keys);
+    pending_confirm_ = false;
+    pending_token_.clear();
+    pending_deadline_ms_ = 0;
+  }
+  return true;
+}
+
+bool ConfigStore::rollback_with_write_lock(bool& out_needs_reboot) {
+  WlcKvBackend* kv = nullptr;
+  DeviceConfig good;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    kv = kv_;
+    good = cfg_known_good_;
+    out_needs_reboot = (cfg_active_.usb_role != cfg_known_good_.usb_role);
+  }
+  clear_candidate_kv(kv);
+  std::vector<AuthorizedKey> keys = parse_authorized_keys(good.authorized_keys_lines);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    cfg_active_ = good;
+    cfg_candidate_ = std::move(good);
+    parsed_keys_ = std::move(keys);
+    pending_confirm_ = false;
+    pending_token_.clear();
+    pending_deadline_ms_ = 0;
+    if (out_needs_reboot) reboot_required_ = true;
+  }
   return true;
 }
 
 bool ConfigStore::rollback_config(bool& out_needs_reboot) {
-  out_needs_reboot = (cfg_active_.usb_role != cfg_known_good_.usb_role);
-  cfg_active_ = cfg_known_good_;
-  cfg_candidate_ = cfg_known_good_;
-  clear_candidate_nvs();
-  if (out_needs_reboot) reboot_required_ = true;
-  refresh_parsed_keys();
-  return true;
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  return rollback_with_write_lock(out_needs_reboot);
 }
 
 bool ConfigStore::tick_confirm_timer(uint64_t now_ms, bool& out_rolled_back, bool& out_needs_reboot) {
   out_rolled_back = false;
   out_needs_reboot = false;
-  if (!pending_confirm_) return false;
-  if (now_ms >= pending_deadline_ms_) {
-    rollback_config(out_needs_reboot);
-    out_rolled_back = true;
-    return true;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!pending_confirm_ || now_ms < pending_deadline_ms_) return false;
   }
-  return false;
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!pending_confirm_ || now_ms < pending_deadline_ms_) return false;
+  }
+  rollback_with_write_lock(out_needs_reboot);
+  out_rolled_back = true;
+  return true;
 }
 
 bool ConfigStore::factory_wipe_all(uint64_t now_ms) {
   (void)now_ms;
-  if (flight_log_) {
-    flight_log_->shred_and_clear();
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  WlcKvBackend* kv = nullptr;
+  FlightRecorder* flog = nullptr;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    kv = kv_;
+    flog = flight_log_;
   }
-  host_kp_.clear();
-  if (kv_) {
-    kv_->erase_all_secure();
+  if (flog) {
+    flog->shred_and_clear();
   }
-  init_defaults(cfg_known_good_);
-  cfg_candidate_ = cfg_known_good_;
-  cfg_active_ = cfg_known_good_;
-  pending_confirm_ = false;
-  pending_token_.clear();
-  pending_deadline_ms_ = 0;
-  parsed_keys_.clear();
-  ensure_host_keypair();
+  if (kv) {
+    kv->erase_all_secure();
+  }
+  DeviceConfig def;
+  init_defaults(def);
+  Ed25519Keypair kp;
+  ensure_host_keypair_kv(kv, kp);
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    host_kp_.clear();
+    host_kp_ = kp;
+    cfg_known_good_ = def;
+    cfg_candidate_ = def;
+    cfg_active_ = std::move(def);
+    pending_confirm_ = false;
+    pending_token_.clear();
+    pending_deadline_ms_ = 0;
+    parsed_keys_.clear();
+  }
+  kp.clear();
   return true;
 }
 
 bool ConfigStore::verify_password_for_user(const std::string& username, const std::string& password, std::string& resolved_role) const {
-  if (cfg_active_.security_tier != "gobag_rescue") return false;
+  std::string tier, admin_hash, sh_hash;
+  bool sh_enabled = false;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    tier = cfg_active_.security_tier;
+    admin_hash = cfg_active_.admin_pw_hash;
+    sh_enabled = cfg_active_.smarthands_enabled;
+    sh_hash = cfg_active_.smarthands_pw_hash;
+  }
+  // PBKDF2 runs outside `mu_` so SSH/BLE/status readers never wait on password hashing.
+  if (tier != "gobag_rescue") return false;
   if (username == "admin" || username == "root") {
-    if (verify_password_pbkdf2(password, cfg_active_.admin_pw_hash)) {
+    if (verify_password_pbkdf2(password, admin_hash)) {
       resolved_role = "admin";
       return true;
     }
     return false;
   }
   if (username == "smarthands") {
-    if (cfg_active_.smarthands_enabled && !cfg_active_.smarthands_pw_hash.empty() &&
-        verify_password_pbkdf2(password, cfg_active_.smarthands_pw_hash)) {
+    if (sh_enabled && !sh_hash.empty() && verify_password_pbkdf2(password, sh_hash)) {
       resolved_role = "smarthands";
       return true;
     }
@@ -765,17 +957,85 @@ bool ConfigStore::verify_password_for_user(const std::string& username, const st
   }
   // Port-targeted user (e.g. ttyS1, ttyUSB0) when Go-Bag admin or smarthands password matches
   if (username.rfind("tty", 0) == 0) {
-    if (!cfg_active_.admin_pw_hash.empty() && verify_password_pbkdf2(password, cfg_active_.admin_pw_hash)) {
+    if (!admin_hash.empty() && verify_password_pbkdf2(password, admin_hash)) {
       resolved_role = "admin";
       return true;
     }
-    if (cfg_active_.smarthands_enabled && !cfg_active_.smarthands_pw_hash.empty() &&
-        verify_password_pbkdf2(password, cfg_active_.smarthands_pw_hash)) {
+    if (sh_enabled && !sh_hash.empty() && verify_password_pbkdf2(password, sh_hash)) {
       resolved_role = "smarthands";
       return true;
     }
   }
   return false;
+}
+
+JsonValue evaluate_ble_auth_verify(const JsonValue& req,
+                                   BleAuthSession& session,
+                                   const ConfigStore* cfg,
+                                   LoginRateLimiter* rate_limiter,
+                                   uint64_t now_ms) {
+  auto make_err = [](const char* code) {
+    JsonValue err = JsonValue::make_object();
+    err.set("ok", JsonValue::make_bool(false));
+    err.set("error", JsonValue::make_string(code));
+    return err;
+  };
+
+  if (rate_limiter && rate_limiter->is_locked_out("ble", now_ms)) {
+    session.reset();
+    return make_err("rate_limited");
+  }
+
+  const std::string atype = req.get_string("auth_type");
+  if (atype == "ed25519") {
+    std::vector<uint8_t> cpk, csig;
+    bool ok = session.handshake_started() &&
+              base64_decode(req.get_string("pk"), cpk) &&
+              base64_decode(req.get_string("sig"), csig) &&
+              cfg &&
+              session.verify_client_ed25519(cfg->parsed_authorized_keys(), cpk, csig);
+    if (!ok) {
+      session.reset();
+      if (rate_limiter) rate_limiter->record_failure("ble", now_ms);
+      return make_err("ble_ed25519_auth_failed");
+    }
+    if (rate_limiter) rate_limiter->record_success("ble");
+    JsonValue resp = JsonValue::make_object();
+    resp.set("ok", JsonValue::make_bool(true));
+    resp.set("authenticated", JsonValue::make_bool(true));
+    resp.set("role", JsonValue::make_string("admin"));
+    return resp;
+  }
+
+  if (atype == "password") {
+    std::vector<uint8_t> ct;
+    std::string pt;
+    JsonValue creds;
+    std::string resolved_role;
+    bool ok = session.handshake_started() &&
+              base64_decode(req.get_string("ct"), ct) &&
+              session.decrypt_handshake_envelope(static_cast<uint64_t>(req.get_int("seq", 0)), ct, pt) &&
+              JsonValue::parse(pt, creds, 512) &&
+              cfg &&
+              cfg->verify_password_for_user(creds.get_string("username"), creds.get_string("password"), resolved_role);
+    if (!pt.empty()) secure_zero(&pt[0], pt.size());
+    if (!ok) {
+      session.reset();
+      if (rate_limiter) rate_limiter->record_failure("ble", now_ms);
+      return make_err("ble_password_auth_failed");
+    }
+    if (rate_limiter) rate_limiter->record_success("ble");
+    session.mark_authenticated(resolved_role);
+    JsonValue resp = JsonValue::make_object();
+    resp.set("ok", JsonValue::make_bool(true));
+    resp.set("authenticated", JsonValue::make_bool(true));
+    resp.set("role", JsonValue::make_string(resolved_role));
+    return resp;
+  }
+
+  session.reset();
+  if (rate_limiter) rate_limiter->record_failure("ble", now_ms);
+  return make_err("auth_required");
 }
 
 }  // namespace wlc

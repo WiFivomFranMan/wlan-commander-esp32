@@ -9,8 +9,11 @@
 #include "wlc_platform.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -49,6 +52,8 @@ class LoginRateLimiter {
   void clear_all();
 
  private:
+  // Pure RAM leaf lock: never acquires any other lock and never performs I/O.
+  mutable std::mutex mu_;
   std::map<std::string, LoginRateEntry> entries_;
 };
 
@@ -149,7 +154,7 @@ class BleAuthSession {
   void mark_authenticated(const std::string& role);
 
   bool handshake_started() const { return handshake_started_; }
-  bool is_authenticated() const { return authenticated_; }
+  bool is_authenticated() const { return authenticated_.load(std::memory_order_acquire); }
   const std::string& role() const { return role_; }
 
   bool encrypt_s2c(const std::string& plaintext, uint64_t& seq_out, std::vector<uint8_t>& ct_out);
@@ -157,7 +162,7 @@ class BleAuthSession {
 
  private:
   bool handshake_started_ = false;
-  bool authenticated_ = false;
+  std::atomic<bool> authenticated_{false};
   std::string role_;
   std::vector<uint8_t> transcript_;
   uint8_t c2s_key_[32]{};
@@ -166,5 +171,51 @@ class BleAuthSession {
   uint64_t last_rx_seq_ = 0;
   bool rx_seen_ = false;
 };
+
+class SerialMux;
+
+// Resets `session` and clears any waiting encrypted console frame (`pending_wire`) and
+// unencrypted staging bytes (`rx_buf`) from the previous session. Caller holds `ble_auth_mu`;
+// `rx_mu` is acquired briefly as a leaf RAM lock.
+void reset_ble_console_session(BleAuthSession& session,
+                               std::string& pending_wire,
+                               std::mutex& rx_mu,
+                               std::string& rx_buf);
+
+// Resets `session`, `pending_wire`, and `rx_buf`, then begins a new BLE X25519/Ed25519
+// handshake so output from an earlier session on the same connection can never go out
+// under the old key after re-authentication.
+bool begin_ble_console_handshake(BleAuthSession& session,
+                                 std::string& pending_wire,
+                                 std::mutex& rx_mu,
+                                 std::string& rx_buf,
+                                 const std::vector<uint8_t>& client_x25519_pk,
+                                 const std::vector<uint8_t>& client_nonce,
+                                 const Ed25519Keypair& host_kp,
+                                 const std::string& serial,
+                                 std::vector<uint8_t>& out_srv_x25519_pk,
+                                 std::vector<uint8_t>& out_srv_nonce,
+                                 std::vector<uint8_t>& out_host_sig);
+
+// Switches the active BLE console port under `rx_mu`. Any still-unencrypted RX bytes
+// buffered for the previous port are cleared and counted as dropped on that previous port
+// so one switch's buffered output never goes out under another switch's port name.
+std::string switch_ble_console_port(std::mutex& rx_mu,
+                                    std::string& active_port,
+                                    std::string& rx_buf,
+                                    const std::string& requested_port,
+                                    SerialMux* mux);
+
+// Encrypts at most 240 bytes from `rx_buf` into `pending_wire` (removing those plaintext
+// bytes from `rx_buf` immediately when encrypted) and hands `pending_wire` to `send_fn`.
+// On failure `pending_wire` retains the finished encrypted envelope so retries transmit
+// identical ciphertext bytes under the same sequence number without ever reusing a
+// ChaCha20-Poly1305 (key, nonce) pair on different plaintext.
+bool flush_ble_console_rx_once(BleAuthSession& session,
+                               std::mutex& rx_mu,
+                               std::string& rx_buf,
+                               const std::string& active_port,
+                               std::string& pending_wire,
+                               const std::function<bool(const std::string&)>& send_fn);
 
 }  // namespace wlc

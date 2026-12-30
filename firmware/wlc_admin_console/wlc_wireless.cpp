@@ -189,13 +189,14 @@ struct WirelessState {
   NimBLECharacteristic* ch_console = nullptr;
   NimBLECharacteristic* ch_status = nullptr;
   NimBLECharacteristic* ch_ctl = nullptr;
-  uint16_t ble_conn_handle = BLE_HS_CONN_HANDLE_NONE;
-  bool ble_connected = false;
+  std::atomic<uint16_t> ble_conn_handle{BLE_HS_CONN_HANDLE_NONE};
+  std::atomic<bool> ble_connected{false};
   // Guards ble_auth: it is driven by the BLE worker task, reset from the NimBLE host
   // task on connect/disconnect, and encrypts console output from loop(). Recursive
   // because an RPC handled on the worker can reach code that encrypts again.
   std::recursive_mutex ble_auth_mu;
   BleAuthSession ble_auth;
+  std::string ble_pending_console_wire;  // Guarded by ble_auth_mu; cleared with ble_auth.reset()
   QueueHandle_t ble_work_q = nullptr;
   // Inbound WLC-BLE-FRAG-v1 reassembly, one per characteristic. Fed and reset only on the
   // NimBLE host task (onWrite, onConnect, onDisconnect), so they need no lock. The bounds
@@ -203,8 +204,10 @@ struct WirelessState {
   BleReassembler ble_ctl_rx{4096, 10000};
   BleReassembler ble_console_rx{2048, 10000};
   std::atomic<uint8_t> ble_tx_msg_id{0};
-  std::string ble_active_port = "/dev/ttyS1";
+  // Both ble_active_port and ble_rx_buf are guarded by leaf RAM lock ble_rx_mu,
+  // which is never held across NimBLE, SerialMux, flash or network calls.
   std::mutex ble_rx_mu;
+  std::string ble_active_port = "/dev/ttyS1";
   std::string ble_rx_buf;
 
   // Web Rescue state
@@ -220,7 +223,7 @@ struct WirelessState {
   std::map<std::string, std::string> web_rx_by_port;
 
   // ESP-NOW Encrypted Mesh state
-  bool mesh_active = false;
+  std::atomic<bool> mesh_active{false};
   uint8_t mesh_key[32]{};
   uint32_t mesh_tx_seq = 1;
   struct MeshPeer;
@@ -364,7 +367,7 @@ void on_esp_now_recv(const esp_now_recv_info_t* info, const uint8_t* data, int d
     if (!esp_now_is_peer_exist(hdr.src_mac)) {
       esp_now_peer_info_t pi{};
       std::memcpy(pi.peer_addr, hdr.src_mac, 6);
-      pi.channel = g_wl.cfg ? g_wl.cfg->active().mesh_channel : 6;
+      pi.channel = g_wl.cfg ? g_wl.cfg->loop_state().mesh_channel : 6;
       pi.encrypt = false;  // Frame authenticated & encrypted with ChaCha20-Poly1305
       esp_now_add_peer(&pi);
     }
@@ -497,9 +500,9 @@ class WlcBleServerCbs : public NimBLEServerCallbacks {
     g_wl.ble_console_rx.reset();
     {
       std::lock_guard<std::recursive_mutex> lk(g_wl.ble_auth_mu);
-      g_wl.ble_auth.reset();
+      reset_ble_console_session(g_wl.ble_auth, g_wl.ble_pending_console_wire, g_wl.ble_rx_mu, g_wl.ble_rx_buf);
     }
-    if (g_wl.cfg && g_wl.cfg->active().ble_long_range) {
+    if (g_wl.cfg && g_wl.cfg->loop_state().ble_long_range) {
       pServer->updatePhy(connInfo.getConnHandle(), BLE_GAP_LE_PHY_CODED_MASK, BLE_GAP_LE_PHY_CODED_MASK, 0);
     } else {
       pServer->updatePhy(connInfo.getConnHandle(), BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
@@ -526,7 +529,7 @@ class WlcBleServerCbs : public NimBLEServerCallbacks {
     g_wl.ble_console_rx.reset();
     {
       std::lock_guard<std::recursive_mutex> lk(g_wl.ble_auth_mu);
-      g_wl.ble_auth.reset();
+      reset_ble_console_session(g_wl.ble_auth, g_wl.ble_pending_console_wire, g_wl.ble_rx_mu, g_wl.ble_rx_buf);
     }
     NimBLEDevice::startAdvertising();
   }
@@ -578,12 +581,19 @@ void process_ble_ctl(const std::string& raw) {
 
     std::string cmd = req.get_string("cmd");
     if (cmd == "ble_auth_init") {
+      reset_ble_console_session(g_wl.ble_auth, g_wl.ble_pending_console_wire, g_wl.ble_rx_mu, g_wl.ble_rx_buf);
       std::vector<uint8_t> cli_pk, cli_nonce, srv_pk, srv_nonce, host_sig;
-      if (!base64_decode(req.get_string("pk"), cli_pk) ||
-          !base64_decode(req.get_string("nonce"), cli_nonce) ||
-          !g_wl.cfg ||
-          !g_wl.ble_auth.begin_handshake(cli_pk, cli_nonce, g_wl.cfg->host_keypair(),
-                                         device_serial_hex(), srv_pk, srv_nonce, host_sig)) {
+      Ed25519Keypair hk = g_wl.cfg ? g_wl.cfg->host_keypair() : Ed25519Keypair{};
+      bool ok = base64_decode(req.get_string("pk"), cli_pk) &&
+                base64_decode(req.get_string("nonce"), cli_nonce) &&
+                g_wl.cfg &&
+                begin_ble_console_handshake(g_wl.ble_auth, g_wl.ble_pending_console_wire,
+                                            g_wl.ble_rx_mu, g_wl.ble_rx_buf,
+                                            cli_pk, cli_nonce, hk,
+                                            device_serial_hex(), srv_pk, srv_nonce, host_sig);
+      std::string host_pk_b64 = base64_encode(hk.pk.data(), 32);
+      hk.clear();
+      if (!ok) {
         JsonValue err = JsonValue::make_object();
         err.set("ok", JsonValue::make_bool(false));
         err.set("error", JsonValue::make_string("ble_auth_init_failed"));
@@ -595,72 +605,15 @@ void process_ble_ctl(const std::string& raw) {
       resp.set("cmd", JsonValue::make_string("ble_auth_challenge"));
       resp.set("srv_pk", JsonValue::make_string(base64_encode(srv_pk.data(), srv_pk.size())));
       resp.set("srv_nonce", JsonValue::make_string(base64_encode(srv_nonce.data(), srv_nonce.size())));
-      resp.set("host_pk", JsonValue::make_string(base64_encode(g_wl.cfg->host_keypair().pk.data(), 32)));
+      resp.set("host_pk", JsonValue::make_string(host_pk_b64));
       resp.set("host_sig", JsonValue::make_string(base64_encode(host_sig.data(), host_sig.size())));
       ble_notify_ctl_json(resp);
       return;
     }
 
     if (cmd == "ble_auth_verify") {
-      uint64_t now_ms = monotonic_ms();
-      if (g_wl.rate_limiter && g_wl.rate_limiter->is_locked_out("ble", now_ms)) {
-        JsonValue err = JsonValue::make_object();
-        err.set("ok", JsonValue::make_bool(false));
-        err.set("error", JsonValue::make_string("rate_limited"));
-        ble_notify_ctl_json(err);
-        return;
-      }
-      std::string atype = req.get_string("auth_type");
-      if (atype == "ed25519") {
-        std::vector<uint8_t> cpk, csig;
-        bool ok = base64_decode(req.get_string("pk"), cpk) &&
-                  base64_decode(req.get_string("sig"), csig) &&
-                  g_wl.cfg &&
-                  g_wl.ble_auth.verify_client_ed25519(g_wl.cfg->parsed_authorized_keys(), cpk, csig);
-        if (!ok) {
-          if (g_wl.rate_limiter) g_wl.rate_limiter->record_failure("ble", now_ms);
-          JsonValue err = JsonValue::make_object();
-          err.set("ok", JsonValue::make_bool(false));
-          err.set("error", JsonValue::make_string("ble_ed25519_auth_failed"));
-          ble_notify_ctl_json(err);
-          return;
-        }
-        if (g_wl.rate_limiter) g_wl.rate_limiter->record_success("ble");
-        JsonValue resp = JsonValue::make_object();
-        resp.set("ok", JsonValue::make_bool(true));
-        resp.set("authenticated", JsonValue::make_bool(true));
-        resp.set("role", JsonValue::make_string("admin"));
-        ble_notify_ctl_json(resp);
-        return;
-      }
-      if (atype == "password") {
-        std::vector<uint8_t> ct;
-        std::string pt;
-        JsonValue creds;
-        std::string resolved_role;
-        bool ok = base64_decode(req.get_string("ct"), ct) &&
-                  g_wl.ble_auth.decrypt_handshake_envelope(static_cast<uint64_t>(req.get_int("seq", 0)), ct, pt) &&
-                  JsonValue::parse(pt, creds, 512) &&
-                  g_wl.cfg &&
-                  g_wl.cfg->verify_password_for_user(creds.get_string("username"), creds.get_string("password"), resolved_role);
-        secure_zero(&pt[0], pt.size());
-        if (!ok) {
-          if (g_wl.rate_limiter) g_wl.rate_limiter->record_failure("ble", now_ms);
-          JsonValue err = JsonValue::make_object();
-          err.set("ok", JsonValue::make_bool(false));
-          err.set("error", JsonValue::make_string("ble_password_auth_failed"));
-          ble_notify_ctl_json(err);
-          return;
-        }
-        if (g_wl.rate_limiter) g_wl.rate_limiter->record_success("ble");
-        g_wl.ble_auth.mark_authenticated(resolved_role);
-        JsonValue resp = JsonValue::make_object();
-        resp.set("ok", JsonValue::make_bool(true));
-        resp.set("authenticated", JsonValue::make_bool(true));
-        resp.set("role", JsonValue::make_string(resolved_role));
-        ble_notify_ctl_json(resp);
-        return;
-      }
+      ble_notify_ctl_json(evaluate_ble_auth_verify(req, g_wl.ble_auth, g_wl.cfg, g_wl.rate_limiter, monotonic_ms()));
+      return;
     }
 
     JsonValue err = JsonValue::make_object();
@@ -678,9 +631,13 @@ void process_ble_console(const std::string& raw) {
     if (!base64_decode(env.get_string("ct"), ct)) return;
     std::string pt;
     if (!g_wl.ble_auth.decrypt_c2s(static_cast<uint64_t>(env.get_int("seq", 0)), ct, pt)) return;
-    std::string port = env.get_string("port", g_wl.ble_active_port);
-    if (!port.empty()) g_wl.ble_active_port = port;
-    g_wl.mux->write_to_port(g_wl.ble_active_port, reinterpret_cast<const uint8_t*>(pt.data()), pt.size());
+    std::string requested_port;
+    if (const JsonValue* pv = env.get("port")) {
+      if (pv->is_string()) requested_port = pv->str_val;
+    }
+    std::string active_port = switch_ble_console_port(
+        g_wl.ble_rx_mu, g_wl.ble_active_port, g_wl.ble_rx_buf, requested_port, g_wl.mux);
+    g_wl.mux->write_to_port(active_port, reinterpret_cast<const uint8_t*>(pt.data()), pt.size());
 }
 
 // BLE writes are handled on a worker task, not in NimBLE's write callback. The callback
@@ -967,14 +924,28 @@ void WirelessSubsystem::begin(ConfigStore* cfg, SerialMux* mux, FlightRecorder* 
   if (mux_) {
     mux_->add_rx_listener([](const std::string& port, const uint8_t* data, size_t len) {
       if (len == 0) return;
+      size_t dropped = 0;
       if (g_wl.web) {
         std::lock_guard<std::mutex> lk(g_wl.web_rx_mu);
         auto& buf = g_wl.web_rx_by_port[port];
-        if (buf.size() < 8192) buf.append(reinterpret_cast<const char*>(data), len);
+        constexpr size_t kMaxWebRxBytes = 8192;
+        size_t room = (buf.size() < kMaxWebRxBytes) ? (kMaxWebRxBytes - buf.size()) : 0;
+        size_t keep = std::min(len, room);
+        if (keep > 0) buf.append(reinterpret_cast<const char*>(data), keep);
+        dropped += len - keep;
       }
-      if (g_wl.ble_connected && g_wl.ble_auth.is_authenticated() && port == g_wl.ble_active_port) {
+      if (g_wl.ble_connected && g_wl.ble_auth.is_authenticated()) {
         std::lock_guard<std::mutex> lk(g_wl.ble_rx_mu);
-        if (g_wl.ble_rx_buf.size() < 4096) g_wl.ble_rx_buf.append(reinterpret_cast<const char*>(data), len);
+        if (port == g_wl.ble_active_port) {
+          constexpr size_t kMaxBleRxBytes = 4096;
+          size_t room = (g_wl.ble_rx_buf.size() < kMaxBleRxBytes) ? (kMaxBleRxBytes - g_wl.ble_rx_buf.size()) : 0;
+          size_t keep = std::min(len, room);
+          if (keep > 0) g_wl.ble_rx_buf.append(reinterpret_cast<const char*>(data), keep);
+          dropped += len - keep;
+        }
+      }
+      if (dropped > 0 && g_wl.mux) {
+        g_wl.mux->record_rx_drop(port, dropped);
       }
       if (g_wl.mesh_active && port.rfind("/dev/mesh/", 0) != 0) {
         std::string pshort = (port.rfind("/dev/", 0) == 0) ? port.substr(5) : port;
@@ -1174,26 +1145,30 @@ size_t WirelessSubsystem::mesh_peer_count() const {
 
 bool WirelessSubsystem::has_ip_interface() const {
   if (usb_net_up_) return true;
-  if (!cfg_ || !cfg_->is_provisioned()) return false;
-  const auto& m = cfg_->active().deployment_mode;
-  if (m == "hotspot") return true;
-  if (m == "lan_oob" && WiFi.status() == WL_CONNECTED) return true;
+  if (!cfg_) return false;
+  const ConfigStore::LoopState ls = cfg_->loop_state();
+  if (!ls.provisioned) return false;
+  if (std::strcmp(ls.deployment_mode, "hotspot") == 0) return true;
+  if (std::strcmp(ls.deployment_mode, "lan_oob") == 0 && WiFi.status() == WL_CONNECTED) return true;
   return false;
 }
 
 std::string WirelessSubsystem::active_ip() const {
   if (usb_net_up_ && !usb_net_ip_.empty()) return usb_net_ip_;
-  if (!cfg_ || !cfg_->is_provisioned()) return "";
-  const auto& m = cfg_->active().deployment_mode;
-  if (m == "hotspot") return WiFi.softAPIP().toString().c_str();
-  if (m == "lan_oob" && WiFi.status() == WL_CONNECTED) return WiFi.localIP().toString().c_str();
+  if (!cfg_) return "";
+  const ConfigStore::LoopState ls = cfg_->loop_state();
+  if (!ls.provisioned) return "";
+  if (std::strcmp(ls.deployment_mode, "hotspot") == 0) return WiFi.softAPIP().toString().c_str();
+  if (std::strcmp(ls.deployment_mode, "lan_oob") == 0 && WiFi.status() == WL_CONNECTED) return WiFi.localIP().toString().c_str();
   return "";
 }
 
 std::string WirelessSubsystem::network_summary() const {
+  if (!cfg_) return "offline";
+  const ConfigStore::LoopState ls = cfg_->loop_state();
   std::string ip = active_ip();
-  if (ip.empty()) return cfg_ ? cfg_->active().deployment_mode : "offline";
-  return cfg_->active().deployment_mode + "@" + ip;
+  if (ip.empty()) return ls.deployment_mode;
+  return std::string(ls.deployment_mode) + "@" + ip;
 }
 
 void WirelessSubsystem::update_led(uint64_t now_ms) {
@@ -1205,26 +1180,27 @@ void WirelessSubsystem::update_led(uint64_t now_ms) {
     board::status_light(on ? 96 : 0, 0, on ? 96 : 0);  // Bright magenta blink
     return;
   }
-  if (cfg_ && cfg_->active().stealth_led) {
+  const ConfigStore::LoopState ls = cfg_ ? cfg_->loop_state() : ConfigStore::LoopState{};
+  if (cfg_ && ls.stealth_led) {
     board::status_light(0, 0, 0);
     return;
   }
-  if (cfg_ && cfg_->has_pending_confirm()) {
+  if (cfg_ && ls.pending_confirm) {
     bool on = ((now_ms / 400) % 2) == 0;
     board::status_light(on ? 40 : 4, on ? 32 : 4, 0);
     return;
   }
-  if (!cfg_ || !cfg_->is_provisioned()) {
+  if (!cfg_ || !ls.provisioned) {
     bool on = ((now_ms / 700) % 2) == 0;
     board::status_light(on ? 24 : 4, on ? 12 : 2, 0);  // Amber unprovisioned
     return;
   }
-  const std::string& mode = cfg_->active().deployment_mode;
-  if (mode == "usb_ble") {
+  if (std::strcmp(ls.deployment_mode, "usb_ble") == 0) {
     board::status_light(0, 20, 28);  // Cyan (WIPS-safe)
-  } else if (mode == "mesh") {
+  } else if (std::strcmp(ls.deployment_mode, "mesh") == 0) {
     board::status_light(0, 8, 36);   // Blue
-  } else if (has_ip_interface()) {
+  } else if (usb_net_up_ || std::strcmp(ls.deployment_mode, "hotspot") == 0 ||
+             (std::strcmp(ls.deployment_mode, "lan_oob") == 0 && WiFi.status() == WL_CONNECTED)) {
     board::status_light(0, 28, 8);   // Green connected
   } else {
     board::status_light(20, 20, 0);  // Yellow connecting
@@ -1237,16 +1213,19 @@ void WirelessSubsystem::poll(uint64_t now_ms) {
   }
 
   // Start mDNS once Wi-Fi STA connects in lan_oob mode
-  if (cfg_ && cfg_->is_provisioned() && cfg_->active().deployment_mode == "lan_oob" &&
-      WiFi.status() == WL_CONNECTED && !mdns_started_) {
-    const auto& c = cfg_->active();
-    if (MDNS.begin(c.hostname.c_str())) {
-      MDNS.addService("wlc-console", "tcp", c.ssh_port);
-      MDNS.addServiceTxt("wlc-console", "tcp", "product", WLC_PRODUCT_NAME);
-      MDNS.addServiceTxt("wlc-console", "tcp", "version", WLC_FW_VERSION);
-      MDNS.addServiceTxt("wlc-console", "tcp", "serial", device_serial_hex().c_str());
-      MDNS.addServiceTxt("wlc-console", "tcp", "mode", c.deployment_mode.c_str());
-      mdns_started_ = true;
+  if (!mdns_started_ && cfg_) {
+    const ConfigStore::LoopState ls = cfg_->loop_state();
+    if (ls.provisioned && std::strcmp(ls.deployment_mode, "lan_oob") == 0 &&
+        WiFi.status() == WL_CONNECTED) {
+      const DeviceConfig c = cfg_->active();
+      if (MDNS.begin(c.hostname.c_str())) {
+        MDNS.addService("wlc-console", "tcp", c.ssh_port);
+        MDNS.addServiceTxt("wlc-console", "tcp", "product", WLC_PRODUCT_NAME);
+        MDNS.addServiceTxt("wlc-console", "tcp", "version", WLC_FW_VERSION);
+        MDNS.addServiceTxt("wlc-console", "tcp", "serial", device_serial_hex().c_str());
+        MDNS.addServiceTxt("wlc-console", "tcp", "mode", c.deployment_mode.c_str());
+        mdns_started_ = true;
+      }
     }
   }
 
@@ -1266,26 +1245,9 @@ void WirelessSubsystem::poll(uint64_t now_ms) {
   // this pass rather than stall loop(); the buffered bytes go out on the next one.
   std::unique_lock<std::recursive_mutex> ble_auth_lk(g_wl.ble_auth_mu, std::try_to_lock);
   if (ble_auth_lk.owns_lock() && g_wl.ble_connected && g_wl.ble_auth.is_authenticated() && g_wl.ch_console) {
-    std::string chunk;
-    {
-      std::lock_guard<std::mutex> lk(g_wl.ble_rx_mu);
-      if (!g_wl.ble_rx_buf.empty()) {
-        size_t take = std::min<size_t>(g_wl.ble_rx_buf.size(), 240);
-        chunk = g_wl.ble_rx_buf.substr(0, take);
-        g_wl.ble_rx_buf.erase(0, take);
-      }
-    }
-    if (!chunk.empty()) {
-      uint64_t seq = 0;
-      std::vector<uint8_t> ct;
-      if (g_wl.ble_auth.encrypt_s2c(chunk, seq, ct)) {
-        JsonValue env = JsonValue::make_object();
-        env.set("seq", JsonValue::make_int(static_cast<int64_t>(seq)));
-        env.set("port", JsonValue::make_string(g_wl.ble_active_port));
-        env.set("ct", JsonValue::make_string(base64_encode(ct.data(), ct.size())));
-        ble_send_message(g_wl.ch_console, env.dump());
-      }
-    }
+    flush_ble_console_rx_once(
+        g_wl.ble_auth, g_wl.ble_rx_mu, g_wl.ble_rx_buf, g_wl.ble_active_port, g_wl.ble_pending_console_wire,
+        [](const std::string& payload) { return ble_send_message(g_wl.ch_console, payload); });
   }
 
   // Broadcast encrypted ESP-NOW mesh discovery beacons every 3s

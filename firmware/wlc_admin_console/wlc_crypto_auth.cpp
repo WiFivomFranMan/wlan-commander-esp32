@@ -5,6 +5,8 @@
  */
 
 #include "wlc_crypto_auth.h"
+#include "wlc_json.h"
+#include "wlc_serial_mux.h"
 
 #include <algorithm>
 #include <chrono>
@@ -586,6 +588,7 @@ bool verify_password_pbkdf2(const std::string& password, const std::string& stor
 }
 
 bool LoginRateLimiter::is_locked_out(const std::string& key, uint64_t now_ms, uint64_t* remaining_ms_out) const {
+  std::lock_guard<std::mutex> lk(mu_);
   auto it = entries_.find(key);
   if (it == entries_.end()) return false;
   if (now_ms < it->second.lockout_until_ms) {
@@ -596,16 +599,45 @@ bool LoginRateLimiter::is_locked_out(const std::string& key, uint64_t now_ms, ui
 }
 
 void LoginRateLimiter::record_failure(const std::string& key, uint64_t now_ms) {
-  if (entries_.size() > 64) {
-    // Evict expired or oldest entries to bound RAM
+  std::lock_guard<std::mutex> lk(mu_);
+  if (entries_.find(key) == entries_.end() && entries_.size() >= 64) {
+    // Pass 1: purge unlocked entries idle for more than 120 s.
     for (auto it = entries_.begin(); it != entries_.end();) {
-      if (now_ms >= it->second.lockout_until_ms && (now_ms - it->second.last_failure_ms) > 120000) {
+      if (now_ms >= it->second.lockout_until_ms &&
+          now_ms >= it->second.last_failure_ms &&
+          (now_ms - it->second.last_failure_ms) > 120000) {
         it = entries_.erase(it);
       } else {
         ++it;
       }
     }
-    if (entries_.size() > 64) entries_.erase(entries_.begin());
+    // Pass 2: if still at capacity, evict the oldest unlocked entry; only if every
+    // tracked key is actively locked out, evict the one whose lockout expires soonest.
+    if (entries_.size() >= 64) {
+      auto best = entries_.end();
+      bool best_locked = true;
+      for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+        bool locked = (now_ms < it->second.lockout_until_ms);
+        if (best == entries_.end()) {
+          best = it;
+          best_locked = locked;
+          continue;
+        }
+        if (best_locked && !locked) {
+          best = it;
+          best_locked = false;
+        } else if (!best_locked && !locked) {
+          if (it->second.last_failure_ms < best->second.last_failure_ms) best = it;
+        } else if (best_locked && locked) {
+          if (it->second.lockout_until_ms < best->second.lockout_until_ms ||
+              (it->second.lockout_until_ms == best->second.lockout_until_ms &&
+               it->second.last_failure_ms < best->second.last_failure_ms)) {
+            best = it;
+          }
+        }
+      }
+      if (best != entries_.end()) entries_.erase(best);
+    }
   }
   auto& e = entries_[key];
   e.consecutive_failures += 1;
@@ -619,16 +651,18 @@ void LoginRateLimiter::record_failure(const std::string& key, uint64_t now_ms) {
 }
 
 void LoginRateLimiter::record_success(const std::string& key) {
+  std::lock_guard<std::mutex> lk(mu_);
   entries_.erase(key);
 }
 
 void LoginRateLimiter::clear_all() {
+  std::lock_guard<std::mutex> lk(mu_);
   entries_.clear();
 }
 
 void BleAuthSession::reset() {
   handshake_started_ = false;
-  authenticated_ = false;
+  authenticated_.store(false, std::memory_order_release);
   role_.clear();
   transcript_.clear();
   secure_zero(c2s_key_, sizeof(c2s_key_));
@@ -704,7 +738,10 @@ bool BleAuthSession::begin_handshake(const std::vector<uint8_t>& client_x25519_p
 bool BleAuthSession::verify_client_ed25519(const std::vector<AuthorizedKey>& authorized_keys,
                                            const std::vector<uint8_t>& client_pk32,
                                            const std::vector<uint8_t>& client_sig64) {
-  if (!handshake_started_ || client_pk32.size() != 32 || client_sig64.size() != 64) return false;
+  if (!handshake_started_ || client_pk32.size() != 32 || client_sig64.size() != 64) {
+    reset();
+    return false;
+  }
   bool key_allowed = false;
   for (const auto& ak : authorized_keys) {
     if (constant_time_eq(ak.pk.data(), client_pk32.data(), 32)) {
@@ -712,16 +749,20 @@ bool BleAuthSession::verify_client_ed25519(const std::vector<AuthorizedKey>& aut
       break;
     }
   }
-  if (!key_allowed) return false;
+  if (!key_allowed) {
+    reset();
+    return false;
+  }
 
   std::vector<uint8_t> msg = transcript_;
   const char* suffix = "CLIENT";
   msg.insert(msg.end(), suffix, suffix + 6);
   if (!ed25519_verify(msg.data(), msg.size(), client_pk32.data(), client_sig64.data())) {
+    reset();
     return false;
   }
-  authenticated_ = true;
   role_ = "admin";
+  authenticated_.store(true, std::memory_order_release);
   return true;
 }
 
@@ -740,12 +781,12 @@ bool BleAuthSession::decrypt_handshake_envelope(uint64_t seq, const std::vector<
 }
 
 void BleAuthSession::mark_authenticated(const std::string& role) {
-  authenticated_ = true;
   role_ = role;
+  authenticated_.store(true, std::memory_order_release);
 }
 
 bool BleAuthSession::encrypt_s2c(const std::string& plaintext, uint64_t& seq_out, std::vector<uint8_t>& ct_out) {
-  if (!authenticated_) return false;
+  if (!authenticated_.load(std::memory_order_acquire)) return false;
   seq_out = ++tx_seq_;
   uint8_t nonce[12]{};
   nonce[0] = 'S'; nonce[1] = '2'; nonce[2] = 'C'; nonce[3] = 0x01;
@@ -755,8 +796,93 @@ bool BleAuthSession::encrypt_s2c(const std::string& plaintext, uint64_t& seq_out
                                        plaintext.size(), ct_out);
 }
 
+void reset_ble_console_session(BleAuthSession& session,
+                               std::string& pending_wire,
+                               std::mutex& rx_mu,
+                               std::string& rx_buf) {
+  session.reset();
+  pending_wire.clear();
+  std::lock_guard<std::mutex> rx_lk(rx_mu);
+  rx_buf.clear();
+}
+
+bool begin_ble_console_handshake(BleAuthSession& session,
+                                 std::string& pending_wire,
+                                 std::mutex& rx_mu,
+                                 std::string& rx_buf,
+                                 const std::vector<uint8_t>& client_x25519_pk,
+                                 const std::vector<uint8_t>& client_nonce,
+                                 const Ed25519Keypair& host_kp,
+                                 const std::string& serial,
+                                 std::vector<uint8_t>& out_srv_x25519_pk,
+                                 std::vector<uint8_t>& out_srv_nonce,
+                                 std::vector<uint8_t>& out_host_sig) {
+  reset_ble_console_session(session, pending_wire, rx_mu, rx_buf);
+  return session.begin_handshake(client_x25519_pk, client_nonce, host_kp, serial,
+                                 out_srv_x25519_pk, out_srv_nonce, out_host_sig);
+}
+
+std::string switch_ble_console_port(std::mutex& rx_mu,
+                                    std::string& active_port,
+                                    std::string& rx_buf,
+                                    const std::string& requested_port,
+                                    SerialMux* mux) {
+  std::string old_port;
+  std::string chosen;
+  size_t dropped = 0;
+  {
+    std::lock_guard<std::mutex> lk(rx_mu);
+    if (!requested_port.empty() && requested_port != active_port) {
+      if (!rx_buf.empty()) {
+        old_port = active_port;
+        dropped = rx_buf.size();
+        rx_buf.clear();
+      }
+      active_port = requested_port;
+    }
+    chosen = active_port;
+  }
+  if (dropped > 0 && !old_port.empty() && mux) {
+    mux->record_rx_drop(old_port, dropped);
+  }
+  return chosen;
+}
+
+bool flush_ble_console_rx_once(BleAuthSession& session,
+                               std::mutex& rx_mu,
+                               std::string& rx_buf,
+                               const std::string& active_port,
+                               std::string& pending_wire,
+                               const std::function<bool(const std::string&)>& send_fn) {
+  if (pending_wire.empty()) {
+    std::string chunk;
+    std::string port_snap;
+    {
+      std::lock_guard<std::mutex> lk(rx_mu);
+      if (rx_buf.empty()) return false;
+      size_t take = std::min<size_t>(rx_buf.size(), 240);
+      chunk = rx_buf.substr(0, take);
+      rx_buf.erase(0, take);
+      port_snap = active_port;
+    }
+    uint64_t seq = 0;
+    std::vector<uint8_t> ct;
+    if (!session.encrypt_s2c(chunk, seq, ct)) return false;
+    JsonValue env = JsonValue::make_object();
+    env.set("seq", JsonValue::make_int(static_cast<int64_t>(seq)));
+    env.set("port", JsonValue::make_string(port_snap));
+    env.set("ct", JsonValue::make_string(base64_encode(ct.data(), ct.size())));
+    pending_wire = env.dump();
+  }
+  if (!send_fn(pending_wire)) {
+    return false;
+  }
+  pending_wire.clear();
+  return true;
+}
+
 bool BleAuthSession::decrypt_c2s(uint64_t seq, const std::vector<uint8_t>& ct, std::string& pt_out) {
-  if (!authenticated_) return false;
+  if (!authenticated_.load(std::memory_order_acquire)) return false;
   if (rx_seen_ && seq <= last_rx_seq_) return false;
   uint8_t nonce[12]{};
   nonce[0] = 'C'; nonce[1] = '2'; nonce[2] = 'S'; nonce[3] = 0x01;

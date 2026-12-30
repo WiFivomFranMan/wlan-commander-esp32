@@ -16,7 +16,10 @@
 #include "wlc_ssh_server.h"
 #include "wlc_term.h"
 
+#include <arpa/inet.h>
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,8 +27,10 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <netinet/in.h>
 #include <sstream>
 #include <string>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -36,8 +41,8 @@ using namespace wlc;
 
 namespace {
 
-int g_pass = 0;
-int g_fail = 0;
+std::atomic<int> g_pass{0};
+std::atomic<int> g_fail{0};
 
 #define EXPECT_TRUE(cond)                                                     \
   do {                                                                        \
@@ -908,6 +913,1140 @@ void test_provision_contract() {
   }
 }
 
+namespace ssh_test_wire {
+
+void put_u32(std::vector<uint8_t>& b, uint32_t v) {
+  b.push_back((v >> 24) & 0xff);
+  b.push_back((v >> 16) & 0xff);
+  b.push_back((v >> 8) & 0xff);
+  b.push_back(v & 0xff);
+}
+void put_str(std::vector<uint8_t>& b, const std::string& s) {
+  put_u32(b, static_cast<uint32_t>(s.size()));
+  b.insert(b.end(), s.begin(), s.end());
+}
+void put_bytes_str(std::vector<uint8_t>& b, const uint8_t* d, size_t n) {
+  put_u32(b, static_cast<uint32_t>(n));
+  b.insert(b.end(), d, d + n);
+}
+void put_mpint(std::vector<uint8_t>& b, const uint8_t* d, size_t n) {
+  size_t i = 0;
+  while (i < n && d[i] == 0) ++i;
+  if (i == n) {
+    put_u32(b, 0);
+    return;
+  }
+  bool pad = (d[i] & 0x80) != 0;
+  put_u32(b, static_cast<uint32_t>((n - i) + (pad ? 1 : 0)));
+  if (pad) b.push_back(0);
+  b.insert(b.end(), d + i, d + n);
+}
+uint32_t rd_u32(const uint8_t* p) {
+  return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+bool read_exact(int fd, uint8_t* out, size_t n) {
+  size_t got = 0;
+  while (got < n) {
+    ssize_t r = ::recv(fd, out + got, n - got, 0);
+    if (r <= 0) return false;
+    got += static_cast<size_t>(r);
+  }
+  return true;
+}
+bool write_all(int fd, const uint8_t* d, size_t n) {
+  size_t sent = 0;
+  while (sent < n) {
+    ssize_t w = ::send(fd, d + sent, n - sent, 0);
+    if (w <= 0) return false;
+    sent += static_cast<size_t>(w);
+  }
+  return true;
+}
+bool send_plain_pkt(int fd, const std::vector<uint8_t>& payload) {
+  size_t pad = 8 - ((5 + payload.size()) % 8);
+  if (pad < 4) pad += 8;
+  uint32_t pkt_len = static_cast<uint32_t>(1 + payload.size() + pad);
+  std::vector<uint8_t> wire;
+  put_u32(wire, pkt_len);
+  wire.push_back(static_cast<uint8_t>(pad));
+  wire.insert(wire.end(), payload.begin(), payload.end());
+  wire.insert(wire.end(), pad, 0);
+  return write_all(fd, wire.data(), wire.size());
+}
+bool recv_plain_pkt(int fd, std::vector<uint8_t>& payload) {
+  uint8_t hdr[5];
+  if (!read_exact(fd, hdr, 5)) return false;
+  uint32_t pkt_len = rd_u32(hdr);
+  uint8_t pad = hdr[4];
+  if (pkt_len <= static_cast<uint32_t>(1 + pad)) return false;
+  std::vector<uint8_t> rest(pkt_len - 1);
+  if (!read_exact(fd, rest.data(), rest.size())) return false;
+  payload.assign(rest.begin(), rest.end() - pad);
+  return true;
+}
+bool send_enc_pkt(int fd, const uint8_t key[64], uint64_t& seq, const std::vector<uint8_t>& payload) {
+  size_t pad = 8 - ((1 + payload.size()) % 8);
+  if (pad < 4) pad += 8;
+  uint32_t pkt_len = static_cast<uint32_t>(1 + payload.size() + pad);
+  uint8_t len_be[4] = {uint8_t(pkt_len >> 24), uint8_t(pkt_len >> 16), uint8_t(pkt_len >> 8), uint8_t(pkt_len)};
+  std::vector<uint8_t> plain;
+  plain.push_back(static_cast<uint8_t>(pad));
+  plain.insert(plain.end(), payload.begin(), payload.end());
+  plain.insert(plain.end(), pad, 0);
+  std::vector<uint8_t> sealed;
+  if (!openssh_chachapoly_seal(key, seq++, len_be, plain.data(), plain.size(), sealed)) return false;
+  return write_all(fd, sealed.data(), sealed.size());
+}
+bool recv_enc_pkt(int fd, const uint8_t key[64], uint64_t& seq, std::vector<uint8_t>& payload) {
+  uint8_t enc_len[4], dec_len[4];
+  if (!read_exact(fd, enc_len, 4)) return false;
+  if (!openssh_chachapoly_decrypt_len(key, seq, enc_len, dec_len)) return false;
+  uint32_t pkt_len = rd_u32(dec_len);
+  std::vector<uint8_t> ct_and_tag(pkt_len + 16);
+  if (!read_exact(fd, ct_and_tag.data(), ct_and_tag.size())) return false;
+  std::vector<uint8_t> plain;
+  if (!openssh_chachapoly_open(key, seq++, enc_len, ct_and_tag.data(), pkt_len, ct_and_tag.data() + pkt_len, plain)) return false;
+  uint8_t pad = plain[0];
+  if (plain.size() < static_cast<size_t>(1 + pad)) return false;
+  payload.assign(plain.begin() + 1, plain.end() - pad);
+  return true;
+}
+void derive_key64(const std::vector<uint8_t>& K_mpint, const uint8_t H[32], char letter, const uint8_t sid[32], uint8_t out64[64]) {
+  std::vector<uint8_t> in;
+  in.insert(in.end(), K_mpint.begin(), K_mpint.end());
+  in.insert(in.end(), H, H + 32);
+  in.push_back(static_cast<uint8_t>(letter));
+  in.insert(in.end(), sid, sid + 32);
+  sha256(in.data(), in.size(), out64);
+  std::vector<uint8_t> in2;
+  in2.insert(in2.end(), K_mpint.begin(), K_mpint.end());
+  in2.insert(in2.end(), H, H + 32);
+  in2.insert(in2.end(), out64, out64 + 32);
+  sha256(in2.data(), in2.size(), out64 + 32);
+}
+
+struct Session {
+  int fd = -1;
+  uint8_t c2s_key[64]{};
+  uint8_t s2c_key[64]{};
+  uint8_t session_id[32]{};
+  uint64_t c_seq = 0;
+  uint64_t s_seq = 0;
+
+  ~Session() { close_fd(); }
+  void close_fd() {
+    if (fd >= 0) {
+      ::close(fd);
+      fd = -1;
+    }
+  }
+
+  bool connect_and_kex(uint16_t port) {
+    fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0) return false;
+
+    const std::string c_banner = "SSH-2.0-WlcHostTest";
+    std::string wire_b = c_banner + "\r\n";
+    if (!write_all(fd, reinterpret_cast<const uint8_t*>(wire_b.data()), wire_b.size())) return false;
+    std::string s_banner;
+    char ch = 0;
+    while (read_exact(fd, reinterpret_cast<uint8_t*>(&ch), 1)) {
+      if (ch == '\n') break;
+      if (ch != '\r') s_banner.push_back(ch);
+    }
+
+    std::vector<uint8_t> c_kexinit = {20};
+    c_kexinit.insert(c_kexinit.end(), 16, 0x22);
+    put_str(c_kexinit, "curve25519-sha256");
+    put_str(c_kexinit, "ssh-ed25519");
+    put_str(c_kexinit, "chacha20-poly1305@openssh.com");
+    put_str(c_kexinit, "chacha20-poly1305@openssh.com");
+    put_str(c_kexinit, "hmac-sha2-256");
+    put_str(c_kexinit, "hmac-sha2-256");
+    put_str(c_kexinit, "none");
+    put_str(c_kexinit, "none");
+    put_str(c_kexinit, "");
+    put_str(c_kexinit, "");
+    c_kexinit.push_back(0);
+    put_u32(c_kexinit, 0);
+    if (!send_plain_pkt(fd, c_kexinit)) return false;
+
+    std::vector<uint8_t> s_kexinit;
+    if (!recv_plain_pkt(fd, s_kexinit)) return false;
+
+    uint8_t c_pk[32], c_sk[32];
+    x25519_keypair(c_pk, c_sk);
+    std::vector<uint8_t> ecdh_init = {30};
+    put_bytes_str(ecdh_init, c_pk, 32);
+    if (!send_plain_pkt(fd, ecdh_init)) return false;
+
+    std::vector<uint8_t> ecdh_reply;
+    if (!recv_plain_pkt(fd, ecdh_reply) || ecdh_reply.size() < 9) return false;
+    size_t off = 1;
+    uint32_t ks_len = rd_u32(ecdh_reply.data() + off);
+    off += 4;
+    std::vector<uint8_t> ks(ecdh_reply.begin() + off, ecdh_reply.begin() + off + ks_len);
+    off += ks_len;
+    uint32_t spk_len = rd_u32(ecdh_reply.data() + off);
+    off += 4;
+    const uint8_t* s_pk = ecdh_reply.data() + off;
+    (void)spk_len;
+
+    uint8_t shared[32];
+    x25519_shared_secret(c_sk, s_pk, shared);
+    std::vector<uint8_t> k_mp;
+    put_mpint(k_mp, shared, 32);
+
+    std::vector<uint8_t> h_in;
+    put_str(h_in, c_banner);
+    put_str(h_in, s_banner);
+    put_bytes_str(h_in, c_kexinit.data(), c_kexinit.size());
+    put_bytes_str(h_in, s_kexinit.data(), s_kexinit.size());
+    put_bytes_str(h_in, ks.data(), ks.size());
+    put_bytes_str(h_in, c_pk, 32);
+    put_bytes_str(h_in, s_pk, 32);
+    h_in.insert(h_in.end(), k_mp.begin(), k_mp.end());
+    sha256(h_in.data(), h_in.size(), session_id);
+
+    std::vector<uint8_t> newkeys_s;
+    if (!recv_plain_pkt(fd, newkeys_s)) return false;
+    if (!send_plain_pkt(fd, {21})) return false;
+
+    derive_key64(k_mp, session_id, 'C', session_id, c2s_key);
+    derive_key64(k_mp, session_id, 'D', session_id, s2c_key);
+    c_seq = 3;
+    s_seq = 3;
+    return true;
+  }
+
+  bool start_userauth() {
+    std::vector<uint8_t> svc_req = {5};
+    put_str(svc_req, "ssh-userauth");
+    if (!send_enc_pkt(fd, c2s_key, c_seq, svc_req)) return false;
+    std::vector<uint8_t> pkt;
+    return recv_enc_pkt(fd, s2c_key, s_seq, pkt) && !pkt.empty() && pkt[0] == 6;
+  }
+
+  bool auth_password(const std::string& user, const std::string& pw) {
+    if (!start_userauth()) return false;
+    std::vector<uint8_t> auth_req = {50};
+    put_str(auth_req, user);
+    put_str(auth_req, "ssh-connection");
+    put_str(auth_req, "password");
+    auth_req.push_back(0);
+    put_str(auth_req, pw);
+    if (!send_enc_pkt(fd, c2s_key, c_seq, auth_req)) return false;
+    std::vector<uint8_t> pkt;
+    return recv_enc_pkt(fd, s2c_key, s_seq, pkt) && !pkt.empty() && pkt[0] == 52;
+  }
+};
+
+}  // namespace ssh_test_wire
+
+void test_serial_rx_backpressure_and_drop_counters() {
+  std::cout << "[TEST] Serial RX retention across SSH window=0 / BLE backpressure & drop counters..." << std::endl;
+  crypto_init();
+
+  // 1. BLE console RX backpressure: plaintext is drained from rx_buf when encrypted,
+  // no tx_seq_ rollback ever occurs, and a failed notify retries the EXACT same encrypted
+  // wire bytes (same seq and ciphertext) even if new output or a port switch arrives meanwhile.
+  {
+    Ed25519Keypair host_kp;
+    EXPECT_TRUE(generate_ed25519_keypair(host_kp));
+
+    BleAuthSession sess;
+    uint8_t c_xpk[32], c_xsk[32];
+    x25519_keypair(c_xpk, c_xsk);
+    std::vector<uint8_t> c_pk_v(c_xpk, c_xpk + 32);
+    std::vector<uint8_t> c_nonce(16, 0x33);
+    std::vector<uint8_t> s_pk, s_nonce, h_sig;
+    EXPECT_TRUE(sess.begin_handshake(c_pk_v, c_nonce, host_kp, "deadbeef", s_pk, s_nonce, h_sig));
+    sess.mark_authenticated("admin");
+
+    SerialMux mux(nullptr);
+    MockSerialPort p1_hw, p2_hw;
+    SerialPortInfo p1_info{"/dev/ttyS1", "uart", "port1", 115200, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0};
+    SerialPortInfo p2_info{"/dev/ttyS2", "uart", "port2", 115200, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0};
+    EXPECT_TRUE(mux.register_port(p1_info, &p1_hw));
+    EXPECT_TRUE(mux.register_port(p2_info, &p2_hw));
+
+    std::mutex rx_mu;
+    std::string active_port = "/dev/ttyS1";
+    std::string rx_buf = "Switch01# show running-config\r\n";
+    std::string pending_wire;
+    std::string failed_wire, delivered_wire1, delivered_wire2;
+    int attempts = 0;
+
+    bool ok1 = flush_ble_console_rx_once(sess, rx_mu, rx_buf, active_port, pending_wire, [&](const std::string& env) {
+      ++attempts;
+      failed_wire = env;
+      return false;
+    });
+    EXPECT_TRUE(!ok1);
+    EXPECT_TRUE(rx_buf.empty());  // Taken out of rx_buf when encrypted!
+    EXPECT_TRUE(!pending_wire.empty());
+
+    // More output arrives on ttyS1 AND the user switches BLE port to ttyS2 while pending_wire waits:
+    rx_buf.append("TRAILING_OLD_PORT_BYTES_BEFORE_SWITCH");
+    std::string switched = switch_ble_console_port(rx_mu, active_port, rx_buf, "/dev/ttyS2", &mux);
+    EXPECT_EQ(switched, std::string("/dev/ttyS2"));
+    EXPECT_TRUE(rx_buf.empty());  // Cleared on port switch so ttyS1 text never goes out as ttyS2!
+    SerialPortInfo p1_after;
+    EXPECT_TRUE(mux.get_port_info("/dev/ttyS1", p1_after));
+    EXPECT_EQ(p1_after.rx_dropped_bytes, std::string("TRAILING_OLD_PORT_BYTES_BEFORE_SWITCH").size());
+
+    // New output arrives on ttyS2:
+    rx_buf.append("Switch02# show version\r\n");
+
+    // Retry sends the EXACT same encrypted envelope (seq=1, port=/dev/ttyS1, identical ct):
+    bool ok2 = flush_ble_console_rx_once(sess, rx_mu, rx_buf, active_port, pending_wire, [&](const std::string& env) {
+      ++attempts;
+      delivered_wire1 = env;
+      return true;
+    });
+    EXPECT_TRUE(ok2);
+    EXPECT_EQ(attempts, 2);
+    EXPECT_TRUE(pending_wire.empty());
+    EXPECT_EQ(delivered_wire1, failed_wire);  // Byte-for-byte identical ciphertext & nonce!
+
+    JsonValue env_j1;
+    EXPECT_TRUE(JsonValue::parse(delivered_wire1, env_j1));
+    EXPECT_EQ(env_j1.get_int("seq", -1), 1);
+    EXPECT_EQ(env_j1.get_string("port"), std::string("/dev/ttyS1"));
+
+    // Next pass sends ttyS2's bytes under seq=2 and port=/dev/ttyS2:
+    bool ok3 = flush_ble_console_rx_once(sess, rx_mu, rx_buf, active_port, pending_wire, [&](const std::string& env) {
+      ++attempts;
+      delivered_wire2 = env;
+      return true;
+    });
+    EXPECT_TRUE(ok3);
+    EXPECT_TRUE(rx_buf.empty());
+    JsonValue env_j2;
+    EXPECT_TRUE(JsonValue::parse(delivered_wire2, env_j2));
+    EXPECT_EQ(env_j2.get_int("seq", -1), 2);
+    EXPECT_EQ(env_j2.get_string("port"), std::string("/dev/ttyS2"));
+
+    // A new `ble_auth_init` on the same connection starts with empty buffers.
+    rx_buf = "FIRST_SESSION_WAITING_MSG";
+    bool stalled = flush_ble_console_rx_once(sess, rx_mu, rx_buf, active_port, pending_wire,
+                                             [](const std::string&) { return false; });
+    EXPECT_TRUE(!stalled);
+    EXPECT_TRUE(!pending_wire.empty());
+    rx_buf = "FIRST_SESSION_UNBUFFERED_TAIL";
+
+    uint8_t c2_xpk[32], c2_xsk[32];
+    x25519_keypair(c2_xpk, c2_xsk);
+    std::vector<uint8_t> c2_pk_v(c2_xpk, c2_xpk + 32);
+    std::vector<uint8_t> c2_nonce(16, 0x77);
+    std::vector<uint8_t> s2_pk, s2_nonce, h2_sig;
+    EXPECT_TRUE(begin_ble_console_handshake(sess, pending_wire, rx_mu, rx_buf,
+                                            c2_pk_v, c2_nonce, host_kp, "deadbeef",
+                                            s2_pk, s2_nonce, h2_sig));
+    EXPECT_TRUE(pending_wire.empty());
+    EXPECT_TRUE(rx_buf.empty());
+
+    sess.mark_authenticated("admin");
+    int post_reauth_sends = 0;
+    EXPECT_TRUE(!flush_ble_console_rx_once(sess, rx_mu, rx_buf, active_port, pending_wire,
+                                           [&](const std::string&) {
+                                             ++post_reauth_sends;
+                                             return true;
+                                           }));
+    EXPECT_EQ(post_reauth_sends, 0);
+
+    // New output in the second session starts cleanly at seq=1 under the second session's key.
+    rx_buf = "SECOND_SESSION_FRESH_OUTPUT";
+    std::string delivered_session2;
+    EXPECT_TRUE(flush_ble_console_rx_once(sess, rx_mu, rx_buf, active_port, pending_wire,
+                                          [&](const std::string& env) {
+                                            delivered_session2 = env;
+                                            return true;
+                                          }));
+    JsonValue env_s2;
+    EXPECT_TRUE(JsonValue::parse(delivered_session2, env_s2));
+    EXPECT_EQ(env_s2.get_int("seq", -1), 1);
+  }
+
+  // 2. SSH remote window == 0 and partial window: serial output is retained and delivered
+  // intact once SSH_MSG_CHANNEL_WINDOW_ADJUST reopens the window; excess >16 KiB is counted.
+  {
+    MemoryKvBackend kv;
+    ConfigStore cfg(&kv, nullptr);
+    EXPECT_TRUE(cfg.load(100));
+    JsonValue p = JsonValue::make_object();
+    p.set("security_tier", JsonValue::make_string("gobag_rescue"));
+    p.set("admin_password", JsonValue::make_string("AdminPass123!"));
+    p.set("smarthands_enabled", JsonValue::make_bool(true));
+    p.set("smarthands_password", JsonValue::make_string("HandsPin99"));
+    p.set("default_port", JsonValue::make_string("/dev/ttyS1"));
+    std::string err;
+    EXPECT_TRUE(cfg.provision(p, err));
+
+    SerialMux mux(nullptr);
+    MockSerialPort mock_uart;
+    SerialPortInfo pi;
+    pi.path = "/dev/ttyS1";
+    pi.kind = "uart";
+    pi.online = true;
+    EXPECT_TRUE(mux.register_port(pi, &mock_uart));
+    ControlRpc rpc(&cfg, &mux, nullptr);
+    LoginRateLimiter rl;
+    SshServer ssh({&cfg, &mux, nullptr, &rpc, &rl, nullptr});
+    EXPECT_TRUE(ssh.start("127.0.0.1", 0));
+
+    ssh_test_wire::Session cli;
+    EXPECT_TRUE(cli.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(cli.auth_password("smarthands", "HandsPin99"));
+
+    std::vector<uint8_t> ch_open = {90};
+    ssh_test_wire::put_str(ch_open, "session");
+    ssh_test_wire::put_u32(ch_open, 7);
+    ssh_test_wire::put_u32(ch_open, 32);
+    ssh_test_wire::put_u32(ch_open, 4096);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, ch_open));
+    std::vector<uint8_t> pkt;
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt) && pkt[0] == 91);
+
+    std::vector<uint8_t> sh_req = {98};
+    ssh_test_wire::put_u32(sh_req, 0);
+    ssh_test_wire::put_str(sh_req, "shell");
+    sh_req.push_back(1);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, sh_req));
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt));
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt));
+
+    const std::string line_a = "CRITICAL_SWITCH_CONSOLE_LINE_A\r\n";
+    const std::string line_b = "CRITICAL_SWITCH_CONSOLE_LINE_B\r\n";
+    mux.ingest_rx("/dev/ttyS1", reinterpret_cast<const uint8_t*>(line_a.data()), line_a.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+    std::vector<uint8_t> win_partial = {93};
+    ssh_test_wire::put_u32(win_partial, 0);
+    ssh_test_wire::put_u32(win_partial, 12);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, win_partial));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+    mux.ingest_rx("/dev/ttyS1", reinterpret_cast<const uint8_t*>(line_b.data()), line_b.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+
+    std::vector<uint8_t> win_full = {93};
+    ssh_test_wire::put_u32(win_full, 0);
+    ssh_test_wire::put_u32(win_full, 4096);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, win_full));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+
+    std::string burst(5000, 'X');
+    mux.ingest_rx("/dev/ttyS1", reinterpret_cast<const uint8_t*>(burst.data()), burst.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    std::string overflow_burst(16000, 'Y');
+    mux.ingest_rx("/dev/ttyS1", reinterpret_cast<const uint8_t*>(overflow_burst.data()), overflow_burst.size());
+
+    SerialPortInfo after_info;
+    EXPECT_TRUE(mux.get_port_info("/dev/ttyS1", after_info));
+    EXPECT_TRUE(after_info.rx_dropped_bytes > 0);
+
+    RpcContext uctx{RpcTransport::PhysicalUsb, true, "admin", false, 200};
+    JsonValue ports_resp;
+    EXPECT_TRUE(JsonValue::parse(rpc.handle_json("{\"cmd\":\"ports\"}", uctx), ports_resp));
+    const JsonValue* parr = ports_resp.get("ports");
+    EXPECT_TRUE(parr && parr->is_array() && !parr->arr_val.empty());
+    if (parr && parr->is_array() && !parr->arr_val.empty()) {
+      EXPECT_EQ(static_cast<uint64_t>(parr->arr_val[0].get_int("rx_dropped_bytes", 0)), after_info.rx_dropped_bytes);
+    }
+
+    std::vector<uint8_t> win_drain = {93};
+    ssh_test_wire::put_u32(win_drain, 0);
+    ssh_test_wire::put_u32(win_drain, 32768);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, win_drain));
+
+    std::vector<uint8_t> quit_in = {94};
+    ssh_test_wire::put_u32(quit_in, 0);
+    ssh_test_wire::put_str(quit_in, "\x1dq");
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, quit_in));
+
+    std::string all_rx;
+    while (ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt)) {
+      if (pkt[0] == 94 && pkt.size() >= 9) {
+        uint32_t dlen = ssh_test_wire::rd_u32(pkt.data() + 5);
+        all_rx.append(reinterpret_cast<const char*>(pkt.data() + 9), dlen);
+      }
+      if (pkt[0] == 97) break;
+    }
+    cli.close_fd();
+    ssh.stop();
+
+    size_t pos_a = all_rx.find(line_a);
+    size_t pos_b = all_rx.find(line_b);
+    EXPECT_TRUE(pos_a != std::string::npos);
+    EXPECT_TRUE(pos_b != std::string::npos);
+    if (pos_a != std::string::npos && pos_b != std::string::npos) {
+      EXPECT_TRUE(pos_a < pos_b);
+    }
+  }
+
+  // 3. SSH port switch (`Ctrl-] 2`): buffered unsent RX from /dev/ttyS1 is cleared and counted
+  // as dropped on /dev/ttyS1 instead of emerging after switching to /dev/ttyS2.
+  {
+    MemoryKvBackend kv;
+    ConfigStore cfg(&kv, nullptr);
+    EXPECT_TRUE(cfg.load(100));
+    JsonValue p = JsonValue::make_object();
+    p.set("security_tier", JsonValue::make_string("gobag_rescue"));
+    p.set("admin_password", JsonValue::make_string("AdminPass123!"));
+    p.set("smarthands_enabled", JsonValue::make_bool(true));
+    p.set("smarthands_password", JsonValue::make_string("HandsPin99"));
+    p.set("default_port", JsonValue::make_string("/dev/ttyS1"));
+    std::string err;
+    EXPECT_TRUE(cfg.provision(p, err));
+
+    SerialMux mux(nullptr);
+    MockSerialPort u1, u2;
+    SerialPortInfo pi1{"/dev/ttyS1", "uart", "port1", 115200, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0};
+    SerialPortInfo pi2{"/dev/ttyS2", "uart", "port2", 115200, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0};
+    EXPECT_TRUE(mux.register_port(pi1, &u1));
+    EXPECT_TRUE(mux.register_port(pi2, &u2));
+    ControlRpc rpc(&cfg, &mux, nullptr);
+    LoginRateLimiter rl;
+    SshServer ssh({&cfg, &mux, nullptr, &rpc, &rl, nullptr});
+    EXPECT_TRUE(ssh.start("127.0.0.1", 0));
+
+    ssh_test_wire::Session cli;
+    EXPECT_TRUE(cli.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(cli.auth_password("smarthands", "HandsPin99"));
+
+    // Open channel with initial window = 0 so shell banner doesn't drain, or small window = 180 for banner only
+    std::vector<uint8_t> ch_open = {90};
+    ssh_test_wire::put_str(ch_open, "session");
+    ssh_test_wire::put_u32(ch_open, 9);
+    ssh_test_wire::put_u32(ch_open, 0);
+    ssh_test_wire::put_u32(ch_open, 4096);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, ch_open));
+    std::vector<uint8_t> pkt;
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt) && pkt[0] == 91);
+
+    std::vector<uint8_t> sh_req = {98};
+    ssh_test_wire::put_u32(sh_req, 0);
+    ssh_test_wire::put_str(sh_req, "shell");
+    sh_req.push_back(1);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, sh_req));
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt));
+
+    const std::string stale_s1 = "STALE_SWITCH_ONE_SECRET_BANNER\r\n";
+    mux.ingest_rx("/dev/ttyS1", reinterpret_cast<const uint8_t*>(stale_s1.data()), stale_s1.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    // Switch port to #2 (/dev/ttyS2) while remote window is still 0:
+    std::vector<uint8_t> sw_in = {94};
+    ssh_test_wire::put_u32(sw_in, 0);
+    ssh_test_wire::put_str(sw_in, "\x1d" "2");
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, sw_in));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    const std::string fresh_s2 = "FRESH_SWITCH_TWO_PROMPT#\r\n";
+    mux.ingest_rx("/dev/ttyS2", reinterpret_cast<const uint8_t*>(fresh_s2.data()), fresh_s2.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    SerialPortInfo s1_after;
+    EXPECT_TRUE(mux.get_port_info("/dev/ttyS1", s1_after));
+    EXPECT_EQ(s1_after.rx_dropped_bytes, stale_s1.size());
+
+    std::vector<uint8_t> win_open = {93};
+    ssh_test_wire::put_u32(win_open, 0);
+    ssh_test_wire::put_u32(win_open, 8192);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, win_open));
+
+    std::vector<uint8_t> quit_in = {94};
+    ssh_test_wire::put_u32(quit_in, 0);
+    ssh_test_wire::put_str(quit_in, "\x1dq");
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, quit_in));
+
+    std::string rx_after_switch;
+    while (ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt)) {
+      if (pkt[0] == 94 && pkt.size() >= 9) {
+        uint32_t dlen = ssh_test_wire::rd_u32(pkt.data() + 5);
+        rx_after_switch.append(reinterpret_cast<const char*>(pkt.data() + 9), dlen);
+      }
+      if (pkt[0] == 97) break;
+    }
+    cli.close_fd();
+    ssh.stop();
+
+    EXPECT_TRUE(rx_after_switch.find(stale_s1) == std::string::npos);
+    EXPECT_TRUE(rx_after_switch.find(fresh_s2) != std::string::npos);
+  }
+}
+
+void test_ssh_keepalive_userauth_bounds_and_framing() {
+  std::cout << "[TEST] SSH keepalive, userauth deadline / PK_OK probe cap, banner & window bounds..." << std::endl;
+  crypto_init();
+
+  // Default SSH pre-auth window is 60 seconds (allows typing a password twice without timing out).
+  EXPECT_EQ(SshServerDeps{}.userauth_timeout_ms, 60000u);
+
+  // 1. TCP keepalive option applies cleanly to a stream socket.
+  {
+    int sfd = ::socket(AF_INET, SOCK_STREAM, 0);
+    EXPECT_TRUE(sfd >= 0);
+    if (sfd >= 0) {
+      EXPECT_TRUE(enable_ssh_socket_keepalive(sfd));
+      int ka = 0;
+      socklen_t kalen = sizeof(ka);
+      EXPECT_EQ(::getsockopt(sfd, SOL_SOCKET, SO_KEEPALIVE, &ka, &kalen), 0);
+      EXPECT_TRUE(ka != 0);
+      ::close(sfd);
+    }
+  }
+
+  Ed25519Keypair admin_kp;
+  EXPECT_TRUE(generate_ed25519_keypair(admin_kp));
+  MemoryKvBackend kv;
+  ConfigStore cfg(&kv, nullptr);
+  EXPECT_TRUE(cfg.load(100));
+  JsonValue p = JsonValue::make_object();
+  p.set("security_tier", JsonValue::make_string("gobag_rescue"));
+  p.set("admin_password", JsonValue::make_string("AdminPass123!"));
+  p.set("smarthands_enabled", JsonValue::make_bool(true));
+  p.set("smarthands_password", JsonValue::make_string("HandsPin99"));
+  JsonValue keys = JsonValue::make_array();
+  keys.push(JsonValue::make_string(format_openssh_ed25519_pubkey(admin_kp.pk.data(), "k1")));
+  p.set("authorized_keys", std::move(keys));
+  std::string err;
+  EXPECT_TRUE(cfg.provision(p, err));
+
+  SerialMux mux(nullptr);
+  MockSerialPort mock_uart;
+  SerialPortInfo pi;
+  pi.path = "/dev/ttyS1";
+  pi.kind = "uart";
+  pi.online = true;
+  EXPECT_TRUE(mux.register_port(pi, &mock_uart));
+  ControlRpc rpc(&cfg, &mux, nullptr);
+  LoginRateLimiter rl;
+  SshServerDeps deps{&cfg, &mux, nullptr, &rpc, &rl, nullptr, /*userauth_timeout_ms=*/250};
+  SshServer ssh(deps);
+  EXPECT_TRUE(ssh.start("127.0.0.1", 0));
+
+  // 2. A first line longer than 255 bytes is refused.
+  {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in sa{};
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(ssh.bound_port());
+    inet_pton(AF_INET, "127.0.0.1", &sa.sin_addr);
+    EXPECT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)), 0);
+    char ch = 0;
+    while (ssh_test_wire::read_exact(fd, reinterpret_cast<uint8_t*>(&ch), 1)) {
+      if (ch == '\n') break;
+    }
+    std::string overlong = "SSH-2.0-" + std::string(300, 'A') + "\r\n";
+    (void)ssh_test_wire::write_all(fd, reinterpret_cast<const uint8_t*>(overlong.data()), overlong.size());
+    std::vector<uint8_t> s_kex;
+    EXPECT_TRUE(!ssh_test_wire::recv_plain_pkt(fd, s_kex));
+    ::close(fd);
+  }
+
+  // 3. At most 16 key questions (has_sig == false) in one session.
+  {
+    ssh_test_wire::Session cli;
+    EXPECT_TRUE(cli.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(cli.start_userauth());
+    std::vector<uint8_t> blob = openssh_ed25519_wire_blob(admin_kp.pk.data());
+    int ok_count = 0;
+    for (int i = 0; i < 24; ++i) {
+      std::vector<uint8_t> probe = {50};
+      ssh_test_wire::put_str(probe, "admin");
+      ssh_test_wire::put_str(probe, "ssh-connection");
+      ssh_test_wire::put_str(probe, "publickey");
+      probe.push_back(0);  // has_sig = false
+      ssh_test_wire::put_str(probe, "ssh-ed25519");
+      ssh_test_wire::put_bytes_str(probe, blob.data(), blob.size());
+      if (!ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, probe)) break;
+      std::vector<uint8_t> pkt;
+      if (!ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt)) break;
+      if (!pkt.empty() && pkt[0] == 60) ++ok_count;
+    }
+    EXPECT_EQ(ok_count, 16);
+    cli.close_fd();
+  }
+
+  // 4. A sign-in ends after userauth_timeout_ms, and the next client can connect.
+  {
+    ssh_test_wire::Session s1, s2, s3;
+    EXPECT_TRUE(s1.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(s2.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(s3.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(s1.start_userauth());
+    EXPECT_TRUE(s2.start_userauth());
+    EXPECT_TRUE(s3.start_userauth());
+
+    for (int tick = 0; tick < 7; ++tick) {
+      std::vector<uint8_t> ign = {2};
+      ssh_test_wire::put_str(ign, "keep");
+      (void)ssh_test_wire::send_enc_pkt(s1.fd, s1.c2s_key, s1.c_seq, ign);
+      (void)ssh_test_wire::send_enc_pkt(s2.fd, s2.c2s_key, s2.c_seq, ign);
+      (void)ssh_test_wire::send_enc_pkt(s3.fd, s3.c2s_key, s3.c_seq, ign);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    s1.close_fd();
+    s2.close_fd();
+    s3.close_fd();
+
+    for (int wait_i = 0; wait_i < 20 && ssh.active_session_count() > 0; ++wait_i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_EQ(ssh.active_session_count(), 0);
+
+    ssh_test_wire::Session s4;
+    EXPECT_TRUE(s4.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(s4.auth_password("smarthands", "HandsPin99"));
+
+    // 5. A window larger than 32 bits ends the session.
+    std::vector<uint8_t> ch_open = {90};
+    ssh_test_wire::put_str(ch_open, "session");
+    ssh_test_wire::put_u32(ch_open, 1);
+    ssh_test_wire::put_u32(ch_open, 4096);
+    ssh_test_wire::put_u32(ch_open, 4096);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(s4.fd, s4.c2s_key, s4.c_seq, ch_open));
+    std::vector<uint8_t> pkt;
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(s4.fd, s4.s2c_key, s4.s_seq, pkt) && pkt[0] == 91);
+
+    std::vector<uint8_t> bad_adj = {93};
+    ssh_test_wire::put_u32(bad_adj, 0);
+    ssh_test_wire::put_u32(bad_adj, 0xFFFFFFFFu);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(s4.fd, s4.c2s_key, s4.c_seq, bad_adj));
+    EXPECT_TRUE(!ssh_test_wire::recv_enc_pkt(s4.fd, s4.s2c_key, s4.s_seq, pkt));
+    s4.close_fd();
+  }
+
+  ssh.stop();
+}
+
+void test_internal_config_fields_patch_boundary() {
+  std::cout << "[TEST] DeviceConfig internal storage fields rejected in external patches..." << std::endl;
+  crypto_init();
+
+  MemoryKvBackend kv;
+  ConfigStore cfg(&kv, nullptr);
+  EXPECT_TRUE(cfg.load(100));
+
+  JsonValue prov = JsonValue::make_object();
+  prov.set("security_tier", JsonValue::make_string("gobag_rescue"));
+  prov.set("admin_password", JsonValue::make_string("AdminPass123!"));
+  std::string err;
+  EXPECT_TRUE(cfg.provision(prov, err));
+  EXPECT_TRUE(cfg.is_provisioned());
+
+  // External stage_config / provision / apply_patch reject internal NVS fields.
+  for (const char* field : {"provisioned", "admin_pw_hash", "smarthands_pw_hash"}) {
+    JsonValue bad = JsonValue::make_object();
+    if (std::strcmp(field, "provisioned") == 0) {
+      bad.set(field, JsonValue::make_bool(false));
+    } else {
+      bad.set(field, JsonValue::make_string("raw_stored_value"));
+    }
+    std::string tok;
+    bool reb = false;
+    EXPECT_TRUE(!cfg.stage_config(bad, 200, tok, reb, err));
+    EXPECT_EQ(err, std::string("internal_field_not_patchable"));
+    EXPECT_TRUE(!cfg.provision(bad, err));
+    EXPECT_EQ(err, std::string("internal_field_not_patchable"));
+  }
+  EXPECT_TRUE(cfg.is_provisioned());
+  std::string role;
+  EXPECT_TRUE(cfg.verify_password_for_user("admin", "AdminPass123!", role));
+  EXPECT_EQ(role, std::string("admin"));
+
+  // Reloading persisted NVS JSON (internal path) still restores all three fields cleanly.
+  ConfigStore reloaded(&kv, nullptr);
+  EXPECT_TRUE(reloaded.load(300));
+  EXPECT_TRUE(reloaded.is_provisioned());
+  EXPECT_TRUE(reloaded.verify_password_for_user("admin", "AdminPass123!", role));
+}
+
+void test_multitask_lock_hierarchy_and_concurrency() {
+  std::cout << "[TEST] Multi-task FlightRecorder / LoginRateLimiter / ConfigStore synchronization & lock hierarchy..." << std::endl;
+  crypto_init();
+
+  // 1. FlightRecorder: prove `mu_` is NOT held during `storage_->append_chunk` (flash I/O):
+  // re-entering `rec.record(...)` synchronously FROM INSIDE `append_chunk` succeeds without deadlock!
+  class ReentrantFlashCheckStorage : public WlcLogStorage {
+   public:
+    FlightRecorder* rec = nullptr;
+    MemoryLogStorage inner;
+    std::atomic<int> flash_calls{0};
+    bool append_chunk(const std::string& slot_name, const uint8_t* data, size_t len, size_t max_slot_bytes) override {
+      if (flash_calls.fetch_add(1) == 0 && rec) {
+        const char* concurrent_rx = "uart_rx_during_flash_write\n";
+        rec->record("/dev/ttyS2", reinterpret_cast<const uint8_t*>(concurrent_rx), std::strlen(concurrent_rx), 9999);
+      }
+      return inner.append_chunk(slot_name, data, len, max_slot_bytes);
+    }
+    bool read_file(const std::string& slot_name, std::vector<uint8_t>& out) override {
+      return inner.read_file(slot_name, out);
+    }
+    bool file_size(const std::string& slot_name, size_t& size_out) override {
+      return inner.file_size(slot_name, size_out);
+    }
+    bool shred_file(const std::string& slot_name) override {
+      return inner.shred_file(slot_name);
+    }
+  };
+
+  {
+    ReentrantFlashCheckStorage flash_store;
+    FlightRecorder rec(&flash_store, 1024, 16384);
+    flash_store.rec = &rec;
+
+    std::thread writer([&]() {
+      const char* msg = "Switch01# show interface status\r\n";
+      for (int i = 0; i < 200; ++i) {
+        rec.record("/dev/ttyS1", reinterpret_cast<const uint8_t*>(msg), std::strlen(msg), 1000 + i);
+        if (i % 15 == 0) rec.flush();
+      }
+    });
+    std::thread reader([&]() {
+      for (int i = 0; i < 200; ++i) {
+        std::string tail = rec.read_tail(256);
+        size_t tot = rec.total_bytes();
+        (void)tail;
+        (void)tot;
+      }
+    });
+    writer.join();
+    reader.join();
+    rec.flush();
+    EXPECT_TRUE(flash_store.flash_calls.load() > 0);
+    EXPECT_TRUE(rec.read_tail(4096, "/dev/ttyS2").find("uart_rx_during_flash_write") != std::string::npos);
+  }
+
+  // 2. LoginRateLimiter: concurrent record_failure / is_locked_out / record_success
+  {
+    LoginRateLimiter rl;
+    std::thread t1([&]() {
+      for (int i = 0; i < 400; ++i) {
+        rl.record_failure("peer_" + std::to_string(i % 24), 2000 + i);
+      }
+    });
+    std::thread t2([&]() {
+      for (int i = 0; i < 400; ++i) {
+        uint64_t rem = 0;
+        (void)rl.is_locked_out("peer_" + std::to_string(i % 24), 2000 + i, &rem);
+        if (i % 37 == 0) rl.record_success("peer_0");
+      }
+    });
+    t1.join();
+    t2.join();
+    EXPECT_TRUE(true);
+  }
+
+  // 3. ConfigStore: prove `mu_` is NOT held during `kv_->put_string` (NVS flash I/O) and
+  // concurrent readers/verifiers see consistent snapshots with zero TSan races.
+  class ReentrantNvsCheckKv : public WlcKvBackend {
+   public:
+    ConfigStore* cfg = nullptr;
+    MemoryKvBackend inner;
+    std::mutex kv_mu;
+    std::atomic<int> nvs_writes{0};
+    bool get_string(const std::string& key, std::string& out) override {
+      std::lock_guard<std::mutex> lk(kv_mu);
+      return inner.get_string(key, out);
+    }
+    bool put_string(const std::string& key, const std::string& val) override {
+      if (nvs_writes.fetch_add(1) < 8 && cfg) {
+        // Concurrent reader call from inside NVS write must never deadlock on `ConfigStore::mu_`!
+        DeviceConfig snap = cfg->active();
+        (void)snap.hostname;
+      }
+      std::lock_guard<std::mutex> lk(kv_mu);
+      return inner.put_string(key, val);
+    }
+    bool erase_all_secure() override {
+      std::lock_guard<std::mutex> lk(kv_mu);
+      return inner.erase_all_secure();
+    }
+  };
+
+  {
+    ReentrantNvsCheckKv kv;
+    ConfigStore cfg(&kv, nullptr);
+    kv.cfg = &cfg;
+    EXPECT_TRUE(cfg.load(100));
+
+    Ed25519Keypair kp;
+    EXPECT_TRUE(generate_ed25519_keypair(kp));
+    JsonValue init = JsonValue::make_object();
+    init.set("security_tier", JsonValue::make_string("gobag_rescue"));
+    init.set("admin_password", JsonValue::make_string("AdminPass123!"));
+    JsonValue keys = JsonValue::make_array();
+    keys.push(JsonValue::make_string(format_openssh_ed25519_pubkey(kp.pk.data(), "k1")));
+    init.set("authorized_keys", std::move(keys));
+    std::string err;
+    EXPECT_TRUE(cfg.provision(init, err));
+    {
+      ConfigStore::LoopState ls0 = cfg.loop_state();
+      EXPECT_TRUE(ls0.provisioned);
+      EXPECT_TRUE(!ls0.stealth_led);
+      EXPECT_TRUE(!ls0.pending_confirm);
+      EXPECT_EQ(std::string(ls0.deployment_mode), std::string("usb_ble"));
+      EXPECT_EQ(std::string(ls0.security_tier), std::string("gobag_rescue"));
+    }
+
+    std::thread mutator([&]() {
+      for (int i = 0; i < 60; ++i) {
+        JsonValue p = JsonValue::make_object();
+        p.set("hostname", JsonValue::make_string("wlc-node-" + std::to_string(i)));
+        p.set("stealth_led", JsonValue::make_bool((i % 2) == 1));
+        std::string tok, e;
+        bool reb = false;
+        if (cfg.stage_config(p, 1000 + i, tok, reb, e)) {
+          (void)cfg.confirm_config(tok, e);
+        }
+      }
+    });
+    std::thread reader([&]() {
+      for (int i = 0; i < 120; ++i) {
+        ConfigStore::LoopState ls = cfg.loop_state();
+        EXPECT_TRUE(ls.provisioned);
+        EXPECT_EQ(std::string(ls.deployment_mode), std::string("usb_ble"));
+        EXPECT_EQ(std::string(ls.security_tier), std::string("gobag_rescue"));
+        DeviceConfig snap = cfg.active();
+        auto pkeys = cfg.parsed_authorized_keys();
+        Ed25519Keypair hk = cfg.host_keypair();
+        EXPECT_TRUE(!snap.hostname.empty());
+        EXPECT_EQ(pkeys.size(), static_cast<size_t>(1));
+        EXPECT_TRUE(hk.valid);
+        hk.clear();
+        if (i % 40 == 0) {
+          std::string role;
+          EXPECT_TRUE(cfg.verify_password_for_user("admin", "AdminPass123!", role));
+        }
+      }
+    });
+    mutator.join();
+    reader.join();
+    EXPECT_TRUE(kv.nvs_writes.load() > 10);
+  }
+}
+
+void test_rate_limiter_eviction_and_ble_verify_reset() {
+  std::cout << "[TEST] LoginRateLimiter order & BLE challenge..." << std::endl;
+  crypto_init();
+
+  // 1. A running wait is kept when many other entries arrive.
+  {
+    LoginRateLimiter rl;
+    for (int i = 0; i < 5; ++i) rl.record_failure("ble", 5000);
+    EXPECT_TRUE(rl.is_locked_out("ble", 5000));
+    for (int i = 0; i < 65; ++i) {
+      char k[32];
+      std::snprintf(k, sizeof(k), "ssh:198.51.100.%d", i + 1);
+      rl.record_failure(k, 1000 + i);
+    }
+    EXPECT_TRUE(rl.is_locked_out("ble", 5001));
+  }
+
+  // 2. A failed ble_auth_verify counts and ends its challenge; the next try starts with ble_auth_init.
+  {
+    Ed25519Keypair cli_kp;
+    EXPECT_TRUE(generate_ed25519_keypair(cli_kp));
+    MemoryKvBackend kv;
+    ConfigStore cfg(&kv, nullptr);
+    EXPECT_TRUE(cfg.load(100));
+    JsonValue prov = JsonValue::make_object();
+    prov.set("security_tier", JsonValue::make_string("gobag_rescue"));
+    prov.set("admin_password", JsonValue::make_string("AdminPass123!"));
+    JsonValue keys = JsonValue::make_array();
+    keys.push(JsonValue::make_string(format_openssh_ed25519_pubkey(cli_kp.pk.data(), "k1")));
+    prov.set("authorized_keys", std::move(keys));
+    std::string err;
+    EXPECT_TRUE(cfg.provision(prov, err));
+
+    Ed25519Keypair host_kp = cfg.host_keypair();
+    LoginRateLimiter rl;
+
+    auto start_hs = [&](BleAuthSession& s, std::vector<uint8_t>& out_transcript) {
+      uint8_t c_pk[32], c_sk[32];
+      x25519_keypair(c_pk, c_sk);
+      std::vector<uint8_t> c_pk_v(c_pk, c_pk + 32);
+      std::vector<uint8_t> c_nonce(16, 0x51);
+      std::vector<uint8_t> s_pk, s_nonce, h_sig;
+      std::string ser = device_serial_hex();
+      EXPECT_TRUE(s.begin_handshake(c_pk_v, c_nonce, host_kp, ser, s_pk, s_nonce, h_sig));
+      const char* tag = "WLC-BLE-AUTH-v1";
+      out_transcript.assign(tag, tag + std::strlen(tag));
+      out_transcript.insert(out_transcript.end(), c_pk_v.begin(), c_pk_v.end());
+      out_transcript.insert(out_transcript.end(), c_nonce.begin(), c_nonce.end());
+      out_transcript.insert(out_transcript.end(), s_pk.begin(), s_pk.end());
+      out_transcript.insert(out_transcript.end(), s_nonce.begin(), s_nonce.end());
+      out_transcript.insert(out_transcript.end(), ser.begin(), ser.end());
+    };
+
+    // (a) Unsupported auth_type resets challenge AND counts toward "ble" lockout
+    BleAuthSession s;
+    std::vector<uint8_t> tr;
+    start_hs(s, tr);
+    EXPECT_TRUE(s.handshake_started());
+
+    JsonValue bad_type = JsonValue::make_object();
+    bad_type.set("cmd", JsonValue::make_string("ble_auth_verify"));
+    bad_type.set("auth_type", JsonValue::make_string("unsupported"));
+    JsonValue r1 = evaluate_ble_auth_verify(bad_type, s, &cfg, &rl, 2000);
+    EXPECT_TRUE(!r1.get_bool("ok"));
+    EXPECT_TRUE(!s.handshake_started());
+
+    // After a failed try a valid signature needs a new handshake, too.
+    std::vector<uint8_t> cli_msg = tr;
+    cli_msg.insert(cli_msg.end(), {'C', 'L', 'I', 'E', 'N', 'T'});
+    uint8_t valid_sig[64];
+    EXPECT_TRUE(ed25519_sign(cli_msg.data(), cli_msg.size(), cli_kp.sk.data(), valid_sig));
+    JsonValue good_ed = JsonValue::make_object();
+    good_ed.set("cmd", JsonValue::make_string("ble_auth_verify"));
+    good_ed.set("auth_type", JsonValue::make_string("ed25519"));
+    good_ed.set("pk", JsonValue::make_string(base64_encode(cli_kp.pk.data(), 32)));
+    good_ed.set("sig", JsonValue::make_string(base64_encode(valid_sig, 64)));
+    JsonValue r2 = evaluate_ble_auth_verify(good_ed, s, &cfg, &rl, 2010);
+    EXPECT_TRUE(!r2.get_bool("ok"));
+    EXPECT_TRUE(!s.is_authenticated());
+
+    // Third bad attempt triggers rate-limit lockout (proving unsupported auth_type counted as #1)
+    JsonValue r3 = evaluate_ble_auth_verify(bad_type, s, &cfg, &rl, 2020);
+    EXPECT_TRUE(!r3.get_bool("ok"));
+    EXPECT_TRUE(rl.is_locked_out("ble", 2021));
+
+    // After clearing rate limit and starting a fresh handshake, valid ed25519 succeeds
+    rl.clear_all();
+    start_hs(s, tr);
+    cli_msg = tr;
+    cli_msg.insert(cli_msg.end(), {'C', 'L', 'I', 'E', 'N', 'T'});
+    EXPECT_TRUE(ed25519_sign(cli_msg.data(), cli_msg.size(), cli_kp.sk.data(), valid_sig));
+    good_ed.set("sig", JsonValue::make_string(base64_encode(valid_sig, 64)));
+    JsonValue r4 = evaluate_ble_auth_verify(good_ed, s, &cfg, &rl, 3000);
+    EXPECT_TRUE(r4.get_bool("ok"));
+    EXPECT_TRUE(s.is_authenticated());
+    host_kp.clear();
+  }
+}
+
+void test_nvs_size_guard_preserves_existing_settings() {
+  std::cout << "[TEST] NVS 3,999-byte size guard refuses oversized configs before touching NVS..." << std::endl;
+  crypto_init();
+
+  // Simulates single-page ESP-IDF NVS_TYPE_STR (`Preferences::putString`, <= 3,999 bytes)
+  // and counts every write attempt so we prove oversized configs touch 0 NVS keys.
+  class GuardedStrNvsBackend final : public WlcKvBackend {
+   public:
+    std::map<std::string, std::string> items;
+    size_t put_attempts = 0;
+
+    bool get_string(const std::string& key, std::string& out) override {
+      auto it = items.find(key);
+      if (it == items.end()) return false;
+      out = it->second;
+      return true;
+    }
+    bool put_string(const std::string& key, const std::string& val) override {
+      ++put_attempts;
+      if (val.size() > ConfigStore::kMaxNvsConfigBytes) return false;
+      items[key] = val;
+      return true;
+    }
+    bool erase_all_secure() override {
+      items.clear();
+      return true;
+    }
+  };
+
+  auto make_fake_pem = [](const char* label, size_t body_chars) {
+    std::string pem = std::string("-----BEGIN ") + label + "-----\n";
+    for (size_t i = 0; i < body_chars; ++i) {
+      pem.push_back(static_cast<char>('A' + (i % 26)));
+      if ((i + 1) % 64 == 0) pem.push_back('\n');
+    }
+    if (pem.back() != '\n') pem.push_back('\n');
+    pem += std::string("-----END ") + label + "-----\n";
+    return pem;
+  };
+
+  Ed25519Keypair admin_kp;
+  EXPECT_TRUE(generate_ed25519_keypair(admin_kp));
+  const std::string admin_pub = format_openssh_ed25519_pubkey(admin_kp.pk.data(), "ops@example");
+
+  GuardedStrNvsBackend nvs;
+  ConfigStore cfg(&nvs, nullptr);
+  EXPECT_TRUE(cfg.load(100));
+  Ed25519Keypair hk0 = cfg.host_keypair();
+  const std::string expected_fp = format_ssh_sha256_fingerprint(hk0.pk.data());
+  hk0.clear();
+
+  JsonValue small_patch = JsonValue::make_object();
+  small_patch.set("hostname", JsonValue::make_string("wlc-closet-01"));
+  small_patch.set("deployment_mode", JsonValue::make_string("hotspot"));
+  small_patch.set("ap_ssid", JsonValue::make_string("WLC-Closet-01"));
+  small_patch.set("ap_psk", JsonValue::make_string("ClosetRescuePass99!"));
+  {
+    JsonValue keys = JsonValue::make_array();
+    keys.push(JsonValue::make_string(admin_pub));
+    small_patch.set("authorized_keys", std::move(keys));
+  }
+  std::string err;
+  EXPECT_TRUE(cfg.provision(small_patch, err));
+  const std::string saved_good_before = nvs.items["cfg_good"];
+  EXPECT_TRUE(!saved_good_before.empty() && saved_good_before.size() <= ConfigStore::kMaxNvsConfigBytes);
+
+  // Oversized (~6 KiB) 3-PEM EAP-TLS config: refused BEFORE any NVS write (`put_attempts == 0`),
+  // with a clear `config_*` message so both apps ("The board did not accept these settings.
+  // Nothing was changed.") and USB/CLI callers report that existing settings are untouched.
+  JsonValue large_patch = JsonValue::make_object();
+  large_patch.set("hostname", JsonValue::make_string("wlc-corp-eaptls"));
+  large_patch.set("deployment_mode", JsonValue::make_string("lan_oob"));
+  large_patch.set("sta_ssid", JsonValue::make_string("Corp-OOB-8021X"));
+  large_patch.set("eap_method", JsonValue::make_string("tls"));
+  large_patch.set("eap_identity", JsonValue::make_string("console-01@corp.example"));
+  large_patch.set("eap_ca_cert_pem", JsonValue::make_string(make_fake_pem("CERTIFICATE", 1800)));
+  large_patch.set("eap_client_cert_pem", JsonValue::make_string(make_fake_pem("CERTIFICATE", 1800)));
+  large_patch.set("eap_client_key_pem", JsonValue::make_string(make_fake_pem("PRIVATE KEY", 1800)));
+
+  nvs.put_attempts = 0;
+  std::string tok;
+  bool reb = false;
+  EXPECT_TRUE(!cfg.stage_config(large_patch, 200, tok, reb, err));
+  EXPECT_EQ(nvs.put_attempts, static_cast<size_t>(0));
+  EXPECT_TRUE(err.rfind("config_too_large:", 0) == 0);
+  EXPECT_EQ(nvs.items["cfg_good"], saved_good_before);
+  EXPECT_EQ(cfg.active().hostname, std::string("wlc-closet-01"));
+
+  EXPECT_TRUE(!cfg.provision(large_patch, err));
+  EXPECT_EQ(nvs.put_attempts, static_cast<size_t>(0));
+  EXPECT_TRUE(err.rfind("config_too_large:", 0) == 0);
+  EXPECT_EQ(nvs.items["cfg_good"], saved_good_before);
+
+  // ControlRpc surfaces the exact refusal cleanly over JSON RPC:
+  ControlRpc rpc(&cfg, nullptr, nullptr);
+  JsonValue req = JsonValue::make_object();
+  req.set("cmd", JsonValue::make_string("stage_config"));
+  req.set("config", large_patch);
+  RpcContext actx{RpcTransport::SshExec, true, "admin", false, 210};
+  JsonValue rpc_resp;
+  EXPECT_TRUE(JsonValue::parse(rpc.handle_json(req.dump(), actx), rpc_resp));
+  EXPECT_TRUE(!rpc_resp.get_bool("ok"));
+  EXPECT_TRUE(rpc_resp.get_string("error").rfind("config_too_large:", 0) == 0);
+
+  // Simulated power cut / reboot still loads the original provisioned config and host keypair:
+  ConfigStore reloaded(&nvs, nullptr);
+  EXPECT_TRUE(reloaded.load(300));
+  EXPECT_TRUE(reloaded.is_provisioned());
+  EXPECT_EQ(reloaded.active().hostname, std::string("wlc-closet-01"));
+  Ed25519Keypair hk1 = reloaded.host_keypair();
+  EXPECT_EQ(format_ssh_sha256_fingerprint(hk1.pk.data()), expected_fp);
+  hk1.clear();
+}
+
 std::string term_row(const Terminal& t, int row, int back = 0) {
   const TermCell* c = t.row(row, back);
   std::string s;
@@ -1017,6 +2156,12 @@ int main() {
   test_boot_button_power_up_guard();
   test_live_view_terminal();
   test_full_log_starts_over_without_overwriting();
+  test_serial_rx_backpressure_and_drop_counters();
+  test_ssh_keepalive_userauth_bounds_and_framing();
+  test_internal_config_fields_patch_boundary();
+  test_multitask_lock_hierarchy_and_concurrency();
+  test_rate_limiter_eviction_and_ble_verify_reset();
+  test_nvs_size_guard_preserves_existing_settings();
   test_real_openssh_integration();
 
   std::cout << "\nSummary: " << g_pass << " assertions passed, " << g_fail << " failed." << std::endl;

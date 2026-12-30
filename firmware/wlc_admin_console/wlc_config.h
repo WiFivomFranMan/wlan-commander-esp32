@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -73,7 +74,7 @@ struct DeviceConfig {
   std::map<std::string, PortDefaults> ports;
 
   JsonValue to_json(bool redact_secrets = false) const;
-  bool apply_patch(const JsonValue& patch, std::string& error_out);
+  bool apply_patch(const JsonValue& patch, std::string& error_out, bool allow_internal = false);
   bool validate(std::string& error_out) const;
 };
 
@@ -108,22 +109,39 @@ class NvsKvBackend : public WlcKvBackend {
 class ConfigStore {
  public:
   static constexpr uint64_t kConfirmWindowMs = 90000ULL;
+  // ESP-IDF single-page NVS_TYPE_STR limit (Page::CHUNK_MAX_SIZE = 4000 minus NUL).
+  // Checked before any NVS write so oversized configs fail cleanly without touching
+  // the 20 KiB NVS partition or risking an unprovisioned state on write failure.
+  static constexpr size_t kMaxNvsConfigBytes = 3999;
+
+  // Stack-only POD snapshot for high-frequency `loop()`, LED, status-line, BLE connect,
+  // and ESP-NOW callbacks so periodic paths never heap-copy certificates or SSH keys.
+  struct LoopState {
+    bool provisioned = false;
+    bool stealth_led = false;
+    bool ble_long_range = false;
+    bool pending_confirm = false;
+    uint8_t mesh_channel = 6;
+    char deployment_mode[16]{};
+    char security_tier[20]{};
+  };
 
   ConfigStore(WlcKvBackend* kv = nullptr, FlightRecorder* flight_log = nullptr);
   void set_backends(WlcKvBackend* kv, FlightRecorder* flight_log);
 
   bool load(uint64_t now_ms);
-  const DeviceConfig& active() const { return cfg_active_; }
-  const DeviceConfig& known_good() const { return cfg_known_good_; }
-  const Ed25519Keypair& host_keypair() const { return host_kp_; }
-  const std::vector<AuthorizedKey>& parsed_authorized_keys() const { return parsed_keys_; }
+  LoopState loop_state() const;
+  DeviceConfig active() const;
+  DeviceConfig known_good() const;
+  Ed25519Keypair host_keypair() const;
+  std::vector<AuthorizedKey> parsed_authorized_keys() const;
 
-  bool is_provisioned() const { return cfg_active_.provisioned; }
-  bool has_pending_confirm() const { return pending_confirm_; }
+  bool is_provisioned() const;
+  bool has_pending_confirm() const;
   uint32_t pending_confirm_remaining_sec(uint64_t now_ms) const;
-  const std::string& pending_token() const { return pending_token_; }
-  bool reboot_required_pending() const { return reboot_required_; }
-  void clear_reboot_required() { reboot_required_ = false; }
+  std::string pending_token() const;
+  bool reboot_required_pending() const;
+  void clear_reboot_required();
 
   // Direct provision (used only on physical USB unprovisioned/boot-window or admin auth)
   bool provision(const JsonValue& cfg_patch, std::string& error_out);
@@ -142,12 +160,17 @@ class ConfigStore {
 
  private:
   void init_defaults(DeviceConfig& cfg) const;
-  void refresh_parsed_keys();
-  bool save_known_good();
-  bool save_candidate(bool boot_armed);
-  bool clear_candidate_nvs();
-  bool ensure_host_keypair();
+  bool save_known_good_kv(WlcKvBackend* kv, const DeviceConfig& cfg);
+  bool save_candidate_kv(WlcKvBackend* kv, const DeviceConfig& cand, const std::string& token, bool boot_armed);
+  bool clear_candidate_kv(WlcKvBackend* kv);
+  bool ensure_host_keypair_kv(WlcKvBackend* kv, Ed25519Keypair& kp_out);
+  bool rollback_with_write_lock(bool& out_needs_reboot);
 
+  // Lock hierarchy: `write_mu_` -> (`FlightRecorder::io_mu_` or `mu_`).
+  // `mu_` is a pure RAM leaf lock guarding active snapshots and is NEVER held across
+  // NVS (`kv_->*`), LittleFS (`flight_log_->*`), PBKDF2, BLE, radio or network calls.
+  mutable std::mutex write_mu_;
+  mutable std::mutex mu_;
   WlcKvBackend* kv_ = nullptr;
   FlightRecorder* flight_log_ = nullptr;
   DeviceConfig cfg_known_good_;
@@ -160,5 +183,14 @@ class ConfigStore {
   uint64_t pending_deadline_ms_ = 0;
   bool reboot_required_ = false;
 };
+
+// Shared BLE verify step (`cmd == "ble_auth_verify"`): enforces `"ble"` rate-limit lockout,
+// verifies `ed25519` or `password`, and resets `session` + records a failure on any failed
+// or unsupported attempt so a single `ble_auth_init` challenge is strictly single-try.
+JsonValue evaluate_ble_auth_verify(const JsonValue& req,
+                                   BleAuthSession& session,
+                                   const ConfigStore* cfg,
+                                   LoginRateLimiter* rate_limiter,
+                                   uint64_t now_ms);
 
 }  // namespace wlc

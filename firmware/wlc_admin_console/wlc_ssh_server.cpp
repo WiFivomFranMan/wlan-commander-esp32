@@ -435,12 +435,18 @@ class SshSessionRunner {
 
     for (int line_idx = 0; line_idx < 8; ++line_idx) {
       std::string line;
+      bool saw_nl = false;
       while (line.size() < 255) {
         uint8_t c = 0;
         if (!recv_exact_timeout(&c, 1, 10000)) return false;
-        if (c == '\n') break;
+        if (c == '\n') {
+          saw_nl = true;
+          break;
+        }
+        if (c == '\0') return false;
         if (c != '\r') line.push_back(static_cast<char>(c));
       }
+      if (!saw_nl) return false;
       if (line.rfind("SSH-2.0-", 0) == 0) {
         client_banner_ = line;
         return true;
@@ -693,11 +699,16 @@ class SshSessionRunner {
       return false;
     }
 
-    if (!deps_.cfg || !deps_.cfg->host_keypair().valid) {
+    if (!deps_.cfg) {
       secure_zero(shared, sizeof(shared));
       return false;
     }
-    const Ed25519Keypair& hk = deps_.cfg->host_keypair();
+    Ed25519Keypair hk = deps_.cfg->host_keypair();
+    if (!hk.valid) {
+      hk.clear();
+      secure_zero(shared, sizeof(shared));
+      return false;
+    }
     std::vector<uint8_t> k_s = openssh_ed25519_wire_blob(hk.pk.data());
 
     WireWriter kw;
@@ -725,7 +736,9 @@ class SshSessionRunner {
     }
 
     uint8_t sig_raw[64]{};
-    if (!ed25519_sign(h, 32, hk.sk.data(), sig_raw)) {
+    bool sign_ok = ed25519_sign(h, 32, hk.sk.data(), sig_raw);
+    hk.clear();
+    if (!sign_ok) {
       secure_zero(k_mpint.data(), k_mpint.size());
       return false;
     }
@@ -801,7 +814,7 @@ class SshSessionRunner {
   }
 
   std::string allowed_auth_methods() const {
-    if (deps_.cfg && deps_.cfg->active().security_tier == "gobag_rescue") {
+    if (deps_.cfg && std::strcmp(deps_.cfg->loop_state().security_tier, "gobag_rescue") == 0) {
       return "publickey,password";
     }
     return "publickey";
@@ -816,12 +829,24 @@ class SshSessionRunner {
   }
 
   bool perform_userauth() {
+    const uint64_t deadline_ms =
+        monotonic_ms() + static_cast<uint64_t>(std::max<uint32_t>(100, deps_.userauth_timeout_ms));
+    auto remaining_timeout_ms = [&]() -> int {
+      uint64_t now = monotonic_ms();
+      if (now >= deadline_ms) return 0;
+      return static_cast<int>(std::min<uint64_t>(15000ULL, deadline_ms - now));
+    };
+
     // Expect SSH_MSG_SERVICE_REQUEST "ssh-userauth"
     std::vector<uint8_t> pkt;
-    while (true) {
-      if (!recv_packet(pkt)) return false;
+    for (int pre_msgs = 0; pre_msgs < 16; ++pre_msgs) {
+      int wait_ms = remaining_timeout_ms();
+      if (wait_ms <= 0 || !recv_packet(pkt, wait_ms)) return false;
       if (pkt.empty()) return false;
-      if (pkt[0] == SSH_MSG_IGNORE || pkt[0] == SSH_MSG_DEBUG) continue;
+      if (pkt[0] == SSH_MSG_IGNORE || pkt[0] == SSH_MSG_DEBUG) {
+        if (pre_msgs == 15) return false;
+        continue;
+      }
       if (pkt[0] == SSH_MSG_SERVICE_REQUEST) {
         WireReader r(pkt.data() + 1, pkt.size() - 1);
         std::string svc;
@@ -835,11 +860,18 @@ class SshSessionRunner {
       return false;
     }
 
+    int pk_probes = 0;
+    int total_packets = 0;
     for (int attempts = 0; attempts < 16; ++attempts) {
-      if (!recv_packet(pkt, 15000)) return false;
+      if (++total_packets > 48) return false;
+      int wait_ms = remaining_timeout_ms();
+      if (wait_ms <= 0 || !recv_packet(pkt, wait_ms)) return false;
       if (pkt.empty()) return false;
       uint8_t msg = pkt[0];
-      if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG) continue;
+      if (msg == SSH_MSG_IGNORE || msg == SSH_MSG_DEBUG) {
+        --attempts;
+        continue;
+      }
       if (msg == SSH_MSG_DISCONNECT) return false;
       if (msg != SSH_MSG_USERAUTH_REQUEST) return false;
 
@@ -898,12 +930,13 @@ class SshSessionRunner {
           continue;
         }
         if (!has_sig) {
+          if (++pk_probes > 16) return false;
           WireWriter ok;
           ok.u8(SSH_MSG_USERAUTH_PK_OK);
           ok.str(alg);
           ok.raw_str(blob);
           if (!send_packet(ok.take())) return false;
-          --attempts;  // pk probe does not consume auth retry budget
+          --attempts;  // pk probe does not consume auth retry budget (bounded by pk_probes)
           continue;
         }
 
@@ -981,13 +1014,39 @@ class SshSessionRunner {
 
   void attach_serial_listener(const std::string& port_path) {
     detach_serial_listener();
-    active_port_ = port_path;
+    std::string old_port;
+    size_t dropped_on_switch = 0;
+    {
+      std::lock_guard<std::mutex> lk(serial_rx_mu_);
+      if (!serial_rx_pending_.empty() && active_port_ != port_path) {
+        old_port = active_port_;
+        dropped_on_switch = serial_rx_pending_.size();
+        serial_rx_pending_.clear();
+      } else if (active_port_ != port_path) {
+        serial_rx_pending_.clear();
+      }
+      active_port_ = port_path;
+    }
+    if (dropped_on_switch > 0 && !old_port.empty() && deps_.mux) {
+      deps_.mux->record_rx_drop(old_port, dropped_on_switch);
+    }
     if (!deps_.mux) return;
     serial_listener_id_ = deps_.mux->add_rx_listener([this](const std::string& port, const uint8_t* data, size_t len) {
-      if (port != active_port_ || len == 0) return;
-      std::lock_guard<std::mutex> lk(serial_rx_mu_);
-      if (serial_rx_pending_.size() < 16384) {
-        serial_rx_pending_.append(reinterpret_cast<const char*>(data), len);
+      if (len == 0) return;
+      size_t dropped = 0;
+      {
+        std::lock_guard<std::mutex> lk(serial_rx_mu_);
+        if (port != active_port_) return;
+        constexpr size_t kMaxPendingBytes = 16384;
+        size_t room = (serial_rx_pending_.size() < kMaxPendingBytes) ? (kMaxPendingBytes - serial_rx_pending_.size()) : 0;
+        size_t keep = std::min(len, room);
+        if (keep > 0) {
+          serial_rx_pending_.append(reinterpret_cast<const char*>(data), keep);
+        }
+        dropped = len - keep;
+      }
+      if (dropped > 0 && deps_.mux) {
+        deps_.mux->record_rx_drop(port, dropped);
       }
     });
   }
@@ -999,8 +1058,12 @@ class SshSessionRunner {
     }
   }
 
-  bool send_channel_data(const uint8_t* data, size_t len, bool is_stderr = false) {
-    if (!ch_open_ || ch_close_sent_ || ch_eof_sent_ || len == 0) return true;
+  bool send_channel_data(const uint8_t* data, size_t len, bool is_stderr = false, size_t* out_sent = nullptr) {
+    if (out_sent) *out_sent = 0;
+    if (!ch_open_ || ch_close_sent_ || ch_eof_sent_ || len == 0) {
+      if (out_sent) *out_sent = len;
+      return true;
+    }
     size_t off = 0;
     while (off < len) {
       size_t chunk = std::min<size_t>(len - off, std::min<size_t>(ch_remote_max_pkt_, 4096));
@@ -1020,6 +1083,7 @@ class SshSessionRunner {
       if (!send_packet(w.take())) return false;
       ch_remote_window_ -= static_cast<uint32_t>(chunk);
       off += chunk;
+      if (out_sent) *out_sent = off;
     }
     return true;
   }
@@ -1059,10 +1123,36 @@ class SshSessionRunner {
     std::string chunk;
     {
       std::lock_guard<std::mutex> lk(serial_rx_mu_);
-      if (serial_rx_pending_.empty()) return;
+      if (serial_rx_pending_.empty() || ch_remote_window_ == 0) return;
       chunk.swap(serial_rx_pending_);
     }
-    send_channel_str(chunk, false);
+    size_t sent = 0;
+    bool ok = send_channel_data(reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size(), false, &sent);
+    if (ok && sent < chunk.size()) {
+      std::string unsent = chunk.substr(sent);
+      std::string drop_port;
+      size_t dropped = 0;
+      {
+        std::lock_guard<std::mutex> lk(serial_rx_mu_);
+        drop_port = active_port_;
+        constexpr size_t kMaxPendingBytes = 16384;
+        if (unsent.size() + serial_rx_pending_.size() <= kMaxPendingBytes) {
+          serial_rx_pending_.insert(0, unsent);
+        } else {
+          size_t keep_new = (unsent.size() < kMaxPendingBytes) ? (kMaxPendingBytes - unsent.size()) : 0;
+          dropped = serial_rx_pending_.size() - keep_new;
+          serial_rx_pending_.resize(keep_new);
+          if (unsent.size() > kMaxPendingBytes) {
+            dropped += unsent.size() - kMaxPendingBytes;
+            unsent.resize(kMaxPendingBytes);
+          }
+          serial_rx_pending_.insert(0, unsent);
+        }
+      }
+      if (dropped > 0 && !drop_port.empty() && deps_.mux) {
+        deps_.mux->record_rx_drop(drop_port, dropped);
+      }
+    }
   }
 
   void send_shell_banner() {
@@ -1340,9 +1430,10 @@ class SshSessionRunner {
       if (msg == SSH_MSG_CHANNEL_WINDOW_ADJUST) {
         WireReader r(pkt.data() + 1, pkt.size() - 1);
         uint32_t ch = 0, add = 0;
-        if (r.u32(ch) && r.u32(add) && ch_open_) {
-          ch_remote_window_ += add;
-        }
+        if (!r.u32(ch) || !r.u32(add) || !ch_open_ || ch != ch_local_id_) continue;
+        if (add == 0) continue;
+        if (add > UINT32_MAX - ch_remote_window_) break;
+        ch_remote_window_ += add;
         continue;
       }
 
@@ -1509,6 +1600,33 @@ bool parse_picocom_exec_command(const std::string& cmd, uint32_t& out_baud, std:
   return !out_port.empty() && out_port.rfind("/dev/", 0) == 0;
 }
 
+bool enable_ssh_socket_keepalive(int fd) {
+  if (fd < 0) return false;
+  int yes = 1;
+  if (::setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &yes, sizeof(yes)) != 0) return false;
+  int idle_sec = 30;
+  int intvl_sec = 10;
+  int cnt = 3;
+#if defined(TCP_KEEPIDLE)
+  (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle_sec, sizeof(idle_sec));
+#elif defined(TCP_KEEPALIVE)
+  (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle_sec, sizeof(idle_sec));
+#else
+  (void)idle_sec;
+#endif
+#if defined(TCP_KEEPINTVL)
+  (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl_sec, sizeof(intvl_sec));
+#else
+  (void)intvl_sec;
+#endif
+#if defined(TCP_KEEPCNT)
+  (void)::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+#else
+  (void)cnt;
+#endif
+  return true;
+}
+
 SshServer::SshServer(SshServerDeps deps) : deps_(std::move(deps)) {}
 
 SshServer::~SshServer() {
@@ -1554,16 +1672,22 @@ bool SshServer::start(const std::string& bind_ip, uint16_t port) {
     bound_port_.store(port);
   }
 
-  listen_fd_ = fd;
+  listen_fd_.store(fd);
   running_.store(true);
+  accept_active_.store(true);
 
 #if WLC_TARGET_HOST
-  accept_thread_ = std::thread([this]() { accept_loop(); });
+  accept_thread_ = std::thread([this]() {
+    accept_loop();
+    accept_active_.store(false);
+  });
 #else
   TaskHandle_t th = nullptr;
   BaseType_t ok = xTaskCreate(
       [](void* arg) {
-        static_cast<SshServer*>(arg)->accept_loop();
+        auto* self = static_cast<SshServer*>(arg);
+        self->accept_loop();
+        self->accept_active_.store(false);
         vTaskDelete(nullptr);
       },
       "wlc_ssh_srv",
@@ -1572,9 +1696,10 @@ bool SshServer::start(const std::string& bind_ip, uint16_t port) {
       4,
       &th);
   if (ok != pdPASS) {
+    accept_active_.store(false);
     running_.store(false);
-    close_sock(listen_fd_);
-    listen_fd_ = -1;
+    int lfd = listen_fd_.exchange(-1);
+    if (lfd >= 0) close_sock(lfd);
     return false;
   }
   accept_task_handle_ = th;
@@ -1584,13 +1709,10 @@ bool SshServer::start(const std::string& bind_ip, uint16_t port) {
 
 void SshServer::stop() {
   if (!running_.exchange(false)) return;
-  if (listen_fd_ >= 0) {
-    int fd = listen_fd_;
-    listen_fd_ = -1;
-    close_sock(fd);
-  }
 #if WLC_TARGET_HOST
   if (accept_thread_.joinable()) accept_thread_.join();
+  int fd = listen_fd_.exchange(-1);
+  if (fd >= 0) close_sock(fd);
   std::vector<std::thread> to_join;
   {
     std::lock_guard<std::mutex> lk(threads_mu_);
@@ -1600,6 +1722,12 @@ void SshServer::stop() {
     if (t.joinable()) t.join();
   }
 #else
+  uint64_t accept_deadline = monotonic_ms() + 300;
+  while (accept_active_.load() && monotonic_ms() < accept_deadline) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+  int fd = listen_fd_.exchange(-1);
+  if (fd >= 0) close_sock(fd);
   uint64_t deadline = monotonic_ms() + 1000;
   while (active_sessions_.load() > 0 && monotonic_ms() < deadline) {
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -1619,7 +1747,7 @@ void SshServer::handle_client_socket(int client_fd, std::string peer_ip) {
 
 void SshServer::accept_loop() {
   while (running_.load()) {
-    int lfd = listen_fd_;
+    int lfd = listen_fd_.load();
     if (lfd < 0) break;
 
     fd_set rfds;
@@ -1638,6 +1766,8 @@ void SshServer::accept_loop() {
       close_sock(cfd);
       continue;
     }
+
+    (void)enable_ssh_socket_keepalive(cfd);
 
     char ip_buf[32]{};
     inet_ntop(AF_INET, &peer.sin_addr, ip_buf, sizeof(ip_buf));
