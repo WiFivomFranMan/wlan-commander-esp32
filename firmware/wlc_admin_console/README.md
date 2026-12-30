@@ -70,6 +70,8 @@ Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [bo
 
 **State:** Beta (`2026.12.19+dev0004`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0004/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
 
+The source here is newer than that version. It has run on the [Waveshare board with a screen](../../boards/waveshare-s3-touch-lcd-3.5/README.md), and not yet on a board without one. The real-hardware list below is for the released version and older ones.
+
 *(An open branch, `feature/console-auto-baud`, contains work-in-progress serial line-speed detection and is not merged or reviewed.)*
 
 - **Tested on real ESP32-S3 N16R8 hardware:**
@@ -77,7 +79,7 @@ Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [bo
   - Wired USB-C (`device_composite` CDC-NCM), SSH at `198.18.42.1` from a computer.
   - Rescue SoftAP hotspot, SSH at `192.168.4.1` from a computer.
   - Boot-button power-up hold guard (`WLC_BOOT_HELD_AT_POWERUP`) and `prov=0/1` status reporting.
-- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 333/333 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
+- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,273/1,273 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
 - **Never tried on real hardware:**
   - iPhone and iPad app connection against a physical console board.
   - Joining an existing 2.4 GHz Wi-Fi LAN (`lan_oob`) and 802.1X EAP authentication.
