@@ -864,7 +864,13 @@ std::string json_escape(const std::string& in) {
 // board's own name stays what it was, because the app finds the board by it.
 std::string shown_name(const wlc::ui::Snapshot& s) {
   const std::string& id = s.serial;
-  const bool made = s.hostname.empty() || (id.size() >= 6 && s.hostname == "wlc-console-" + id.substr(id.size() - 6));
+  bool made = s.hostname.empty();
+  if (!made && id.size() >= 6) {
+    std::string low = s.hostname;
+    for (char& c : low) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+    const std::string six = id.substr(id.size() - 6);
+    made = low == "wlc-console-" + six || low == "wc-console-" + six;
+  }
   if (!made) return s.hostname;
   return id.size() >= 4 ? "Console " + id.substr(id.size() - 4) : "Console";
 }

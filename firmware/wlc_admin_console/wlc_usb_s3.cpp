@@ -646,7 +646,7 @@ esp_err_t ncm_post_attach(esp_netif_t* netif, esp_netif_iodriver_handle h) {
 }
 
 uint16_t load_ncm_descriptor(uint8_t* dst, uint8_t* itf) {
-  uint8_t str_desc = tinyusb_add_string_descriptor("WLC CDC-NCM");
+  uint8_t str_desc = tinyusb_add_string_descriptor("WLAN Commander USB network");
   uint8_t mac_str_idx = tinyusb_add_string_descriptor(g_ncm.mac_str);
   uint8_t ep_notif = static_cast<uint8_t>(0x80 | tinyusb_get_free_in_endpoint());
   uint8_t ep_in = static_cast<uint8_t>(0x80 | tinyusb_get_free_in_endpoint());

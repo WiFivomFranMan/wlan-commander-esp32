@@ -183,6 +183,16 @@ int main(int argc, char** argv) {
   lv_obj_get_coords(g_pend_strip, &strip);
   lv_obj_get_coords(g_sub, &head);
   check(!lv_obj_has_flag(g_pend_strip, LV_OBJ_FLAG_HIDDEN) && strip.y2 < head.y1, "the pending strip leaves Back free");
+  // A name the board made itself, with either start, is shown as "Console 0001"; a person's name stays.
+  const std::string six = s.serial.substr(s.serial.size() - 6), other = "ef0002";
+  for (const std::string& n : {"wlc-console-" + six, "WC-console-" + six, std::string()}) {
+    s.hostname = n;
+    check(shown_name(s) == "Console 0001", "made name \"" + n + "\" is shown short");
+  }
+  for (const std::string& n : {std::string("WC-console-01"), "WC-console-" + other, std::string("rack-7")}) {
+    s.hostname = n;
+    check(shown_name(s) == n, "given name \"" + n + "\" is shown as it is");
+  }
   open_setup_page(nullptr);
   on_setup_link(nullptr); run(300); shot("qr-setup"); close_qr();
   on_pairing_qr(nullptr); run(300); shot("qr-pairing"); close_qr();

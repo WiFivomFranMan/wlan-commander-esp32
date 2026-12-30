@@ -1165,7 +1165,7 @@ class SshSessionRunner {
   }
 
   void send_shell_menu() {
-    std::string out = "\r\n--- WLC Local Menu (active: " + active_port_ + ") ---\r\n";
+    std::string out = "\r\n--- WLAN Commander menu (active: " + active_port_ + ") ---\r\n";
     if (deps_.mux) {
       auto ports = deps_.mux->list_ports();
       for (size_t i = 0; i < ports.size() && i < 9; ++i) {
@@ -1310,7 +1310,7 @@ class SshSessionRunner {
     }
 
     send_reply(true);
-    send_channel_str("wlc-console: unsupported command\n", true);
+    send_channel_str("WLAN Commander Console: unsupported command\n", true);
     exit_status_out = 127;
   }
 
