@@ -40,6 +40,7 @@ class WirelessSubsystem {
 
  private:
   void init_ble();
+  void update_ble_name();
   void apply_wifi_and_mesh();
   void update_web_server(bool usb_net_up, const std::string& usb_net_ip);
   void update_led(uint64_t now_ms);
@@ -51,6 +52,7 @@ class WirelessSubsystem {
   LoginRateLimiter* rate_limiter_ = nullptr;
 
   bool ble_started_ = false;
+  std::string ble_name_;
   bool mdns_started_ = false;
   bool web_started_ = false;
   bool mesh_started_ = false;

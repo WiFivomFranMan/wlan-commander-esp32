@@ -1005,12 +1005,30 @@ void WirelessSubsystem::init_ble() {
   adv->setScanResponseData(scan_rsp);
   adv->enableScanResponse(true);
   adv->start();
+  ble_name_ = name;
   ble_started_ = true;
+}
+
+// A setup or a rename must reach Bluetooth at once: the screen shows the new name immediately.
+void WirelessSubsystem::update_ble_name() {
+  if (!ble_started_ || !cfg_) return;
+  const std::string name = cfg_->active().hostname;
+  if (name == ble_name_) return;
+  ble_name_ = name;
+  NimBLEDevice::setDeviceName(name);
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  const bool advertising = adv->isAdvertising();
+  if (advertising) adv->stop();
+  NimBLEAdvertisementData scan_rsp;
+  scan_rsp.setName(name);
+  adv->setScanResponseData(scan_rsp);
+  if (advertising) adv->start();  // otherwise the end of the connection starts it
 }
 
 void WirelessSubsystem::apply_config(bool usb_net_up, const std::string& usb_net_ip) {
   usb_net_up_ = usb_net_up;
   usb_net_ip_ = usb_net_ip;
+  update_ble_name();
   apply_wifi_and_mesh();
   update_web_server(usb_net_up, usb_net_ip);
 }
