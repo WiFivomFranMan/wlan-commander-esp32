@@ -86,7 +86,7 @@ JsonValue DeviceConfig::to_json(bool redact_secrets) const {
   j.set("stealth_led", JsonValue::make_bool(stealth_led));
   j.set("ble_long_range", JsonValue::make_bool(ble_long_range));
   j.set("uart1_hw_flow", JsonValue::make_bool(uart1_hw_flow));
-  j.set("live_view", JsonValue::make_string(redact_secrets ? live_view_mode() : live_view));
+  j.set("screen_lock", JsonValue::make_string(redact_secrets && screen_lock.empty() ? "unset" : screen_lock));
   j.set("default_port", JsonValue::make_string(default_port));
 
   JsonValue keys_arr = JsonValue::make_array();
@@ -112,14 +112,17 @@ JsonValue DeviceConfig::to_json(bool redact_secrets) const {
   if (redact_secrets) {
     j.set("admin_password_set", JsonValue::make_bool(!admin_pw_hash.empty()));
     j.set("smarthands_password_set", JsonValue::make_bool(!smarthands_pw_hash.empty()));
-    j.set("live_view_pin_set", JsonValue::make_bool(!live_view_pin_hash.empty()));
+    j.set("screen_pin_set", JsonValue::make_bool(!screen_pin_hash.empty()));
+    // Only read by apps from before the screen lock, which had a setting for the live view alone.
+    j.set("live_view", JsonValue::make_string(!provisioned || screen_lock == "none" ? "open" : screen_lock == "pin" ? "pin" : "off"));
+    j.set("live_view_pin_set", JsonValue::make_bool(!screen_pin_hash.empty()));
     j.set("ap_psk_set", JsonValue::make_bool(!ap_psk.empty()));
     j.set("sta_psk_set", JsonValue::make_bool(!sta_psk.empty()));
     j.set("mesh_key_set", JsonValue::make_bool(!mesh_key_hex.empty()));
   } else {
     j.set("admin_pw_hash", JsonValue::make_string(admin_pw_hash));
     j.set("smarthands_pw_hash", JsonValue::make_string(smarthands_pw_hash));
-    j.set("live_view_pin_hash", JsonValue::make_string(live_view_pin_hash));
+    j.set("screen_pin_hash", JsonValue::make_string(screen_pin_hash));
     j.set("ap_psk", JsonValue::make_string(ap_psk));
     j.set("sta_psk", JsonValue::make_string(sta_psk));
     j.set("eap_password", JsonValue::make_string(eap_password));
@@ -153,7 +156,7 @@ bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, b
 
   if (!allow_internal) {
     if (patch.get("provisioned") || patch.get("admin_pw_hash") || patch.get("smarthands_pw_hash") ||
-        patch.get("live_view_pin_hash")) {
+        patch.get("screen_pin_hash") || patch.get("live_view_pin_hash")) {
       error_out = "internal_field_not_patchable";
       return false;
     }
@@ -246,29 +249,39 @@ bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, b
   if (const auto* v = patch.get("smarthands_pw_hash")) {
     if (v->is_string()) smarthands_pw_hash = v->str_val;
   }
-  if (const auto* v = patch.get("live_view_pin_hash")) {
-    if (v->is_string()) live_view_pin_hash = v->str_val;
+  // The first firmware with a PIN had it for the live view alone. That PIN now locks the screen; the
+  // old setting "live_view" (off, pin, open) is accepted and changes nothing.
+  for (const char* name : {"live_view_pin_hash", "screen_pin_hash"}) {
+    const auto* v = patch.get(name);
+    if (!v || !v->is_string() || v->str_val.empty()) continue;
+    screen_pin_hash = v->str_val;
+    if (screen_lock.empty()) screen_lock = "pin";
   }
-  if (const auto* v = patch.get("live_view_pin")) {
-    const std::string pin = v->is_string() ? v->str_val : "x";
-    const bool digits = std::all_of(pin.begin(), pin.end(), [](unsigned char c) { return std::isdigit(c); });
-    if (!digits || (!pin.empty() && (pin.size() < 4 || pin.size() > 8))) {
-      error_out = "live_view_pin_4_to_8_digits";
+  for (const char* name : {"live_view_pin", "screen_pin"}) {
+    const auto* v = patch.get(name);
+    if (!v) continue;
+    const std::string pin = v->is_string() ? v->str_val : "";
+    if (pin.size() < 4 || pin.size() > 8 ||
+        !std::all_of(pin.begin(), pin.end(), [](unsigned char d) { return d >= '0' && d <= '9'; })) {
+      error_out = "screen_pin_4_to_8_digits";
       return false;
     }
-    live_view_pin_hash = pin.empty() ? "" : hash_password_pbkdf2(pin);
-    if (!pin.empty() && live_view_pin_hash.empty()) {
+    screen_pin_hash = hash_password_pbkdf2(pin);
+    if (screen_pin_hash.empty()) {
       error_out = "pbkdf2_hash_failed";
       return false;
     }
+    screen_lock = "pin";
   }
-  if (const auto* v = patch.get("live_view")) {
+  if (const auto* v = patch.get("screen_lock")) {
     const std::string mode = v->is_string() ? v->str_val : "?";
-    if (mode != "off" && mode != "pin" && mode != "open" && !(allow_internal && mode.empty())) {
-      error_out = "invalid_live_view";
+    if (mode == "pin" || mode == "none") {
+      screen_lock = mode;
+    } else if (!(allow_internal && mode.empty())) {
+      error_out = "invalid_screen_lock";
       return false;
     }
-    live_view = mode;
+    if (mode == "none") screen_pin_hash.clear();
   }
   if (const auto* v = patch.get("smarthands_password")) {
     if (!v->is_string()) {
@@ -424,8 +437,8 @@ bool DeviceConfig::apply_patch(const JsonValue& patch, std::string& error_out, b
 }
 
 bool DeviceConfig::validate(std::string& error_out) const {
-  if (live_view == "pin" && live_view_pin_hash.empty()) {
-    error_out = "live_view_pin_missing";
+  if (screen_lock == "pin" && screen_pin_hash.empty()) {
+    error_out = "screen_pin_missing";
     return false;
   }
   if (!is_valid_mode(deployment_mode)) {
@@ -961,11 +974,47 @@ bool ConfigStore::factory_wipe_all(uint64_t now_ms) {
   return true;
 }
 
-bool ConfigStore::verify_live_view_pin(const std::string& pin) const {
+bool ConfigStore::set_screen_lock(const std::string& mode, const std::string& pin, std::string& error_out) {
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  WlcKvBackend* kv = nullptr;
+  DeviceConfig next;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!cfg_active_.provisioned) {
+      error_out = "not_set_up";
+      return false;
+    }
+    if (pending_confirm_) {
+      error_out = "change_waits_for_keep";
+      return false;
+    }
+    kv = kv_;
+    next = cfg_known_good_;
+  }
+  JsonValue patch = JsonValue::make_object();
+  patch.set("screen_lock", JsonValue::make_string(mode));
+  if (mode == "pin") patch.set("screen_pin", JsonValue::make_string(pin));
+  if (!next.apply_patch(patch, error_out) || !next.validate(error_out)) return false;
+  if (next.to_json(false).dump().size() > kMaxNvsConfigBytes) {
+    error_out = "config_too_large";
+    return false;
+  }
+  if (!save_known_good_kv(kv, next)) {
+    error_out = "nvs_write_failed";
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(mu_);
+  cfg_known_good_ = next;
+  cfg_candidate_ = next;
+  cfg_active_ = std::move(next);
+  return true;
+}
+
+bool ConfigStore::verify_screen_pin(const std::string& pin) const {
   std::string hash;
   {
     std::lock_guard<std::mutex> lk(mu_);
-    hash = cfg_active_.live_view_pin_hash;
+    hash = cfg_active_.screen_pin_hash;
   }
   return !hash.empty() && verify_password_pbkdf2(pin, hash);
 }

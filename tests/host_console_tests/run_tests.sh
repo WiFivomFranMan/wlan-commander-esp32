@@ -37,7 +37,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
   "$FW_DIR/wlc_ctl_rpc.cpp" \
   "$FW_DIR/wlc_ssh_server.cpp" \
   "$FW_DIR/wlc_term.cpp" \
-  "$FW_DIR/wlc_live_lock.cpp" \
+  "$FW_DIR/wlc_screen_lock.cpp" \
   "$SCRIPT_DIR/test_main.cpp" \
   ${LINK_LIBS[@]+"${LINK_LIBS[@]}"} -lsodium -lcrypto \
   -pthread \

@@ -4,7 +4,7 @@ Applies to the ES3C28P (2.8") and ES3C35P (3.5") screen builds. Decided with the
 
 ## Decisions
 
-- **No unlock code by default.** Tapping the screen wakes it and shows the status and operator screens.
+- **One lock for the whole screen** once the board is set up: a PIN of 4 to 8 digits. See Screen lock. (Until December 2026 there was no lock, only a setting for the live view.)
 - **No stealth mode** for the screen. The existing `stealth_led` setting still controls the status LED only.
 - **No microSD use.** The firmware does not read or write the SD card.
 - **No Find me button on the screen.** The person at the screen is already at the device. Remote identify (app, SSH, USB) still blinks the LED and beeps.
@@ -12,7 +12,7 @@ Applies to the ES3C28P (2.8") and ES3C35P (3.5") screen builds. Decided with the
 
 ## Settings the screen can change
 
-All changes go through `ConfigStore::stage_config`, the same commit-confirm path the app and SSH use.
+Only while the screen is unlocked. All changes go through `ConfigStore::stage_config`, the same commit-confirm path the app and SSH use.
 
 | Setting | Protection | Confirm |
 |---|---|---|
@@ -36,16 +36,21 @@ All changes go through `ConfigStore::stage_config`, the same commit-confirm path
 - Show private keys, password hashes, or Wi-Fi and mesh secrets.
 - Clear the log.
 
-## Live view
+## Screen lock
 
-The live view shows the last 400 lines of a port. The setting `live_view` is `off`, `pin` or `open`:
+`screen_lock` is `pin` or `none`. Never chosen (`unset` in `info`) means locked, once the board is set up: nobody can unlock it before its owner sets a PIN or chooses `none`. A board that is not set up has no owner and no lock.
 
-- A board that is set up starts with `off`. A board that is not set up yet shows it to everybody.
-- It is changed after a sign-in (Bluetooth, SSH).
-- It keeps people at the screen from reading along. It does not protect against somebody who can press BOOT and connect a cable: they can read the log on the board, or add a login key of their own.
-- `pin`: 4 to 8 digits (`live_view_pin`), kept only as a hash. After five wrong tries the board waits 30 seconds, then twice as long each time, up to an hour. A restart does not end the wait.
-- The view locks again when the screen goes dark. The text is forgotten when the port goes away, when the setting changes, and after the screen was dark for ten minutes. With `off` nothing is kept.
+- **Locked:** the board's name, the number of ports online, network yes or no, the battery, and Unlock. No addresses, network names, codes, settings, log or serial text. A change made on this screen and waiting for Keep is mentioned.
+- **Unlocked:** everything, also the live view (the last 400 lines of a port).
+- **Locks** when the screen goes dark, after a restart, with Lock (status bar, or More), with the side button, and when the lock or its PIN changes. With "Screen off after: Never" it locks 10 minutes after the last touch.
+- **Two barriers.** One page on the top layer covers all others, and whatever is open is closed when the screen locks. Besides that, every action the screen can ask for refuses while it is locked, so a page somebody adds later cannot change anything by mistake.
+- **Wrong PINs:** after five the board waits 30 seconds, then twice as long each time, up to an hour. A restart does not end the wait. The PIN is kept only as a hash.
+- **Who sets it:** only a signed-in owner (Bluetooth, SSH: Ctrl-] and then v), or the first setup. `screen_pin` alone also switches the lock on. The SSH way keeps the setting at once, without the 90 seconds, because it cannot cut a connection.
+- **Still possible while locked:** stopping "Here I am"; the BOOT button for setup over USB and for the wipe; and, on boards whose touch can be badly calibrated, holding a finger for 8 seconds. That calibration is stored only if the right PIN follows, otherwise it is gone when the screen goes dark.
+- **What it does not stop:** somebody who can press BOOT and connect a cable. They can read the log on the board, or add a login key of their own.
+- **Older settings:** `live_view_pin` of the first firmware with a PIN becomes the screen's PIN. `live_view` is accepted and changes nothing; `info` still reports it for older apps.
+- The text of the live view is forgotten when the port goes away, when the lock changes, and after the screen was dark for ten minutes. Before a PIN is set nothing is kept.
 
 ## Not built yet
 
-- Send break (hold-to-confirm), log screen (hidden until an optional PIN is set), optional PIN, named port profiles, port alerts.
+- Send break (hold-to-confirm), log screen, named port profiles, port alerts.

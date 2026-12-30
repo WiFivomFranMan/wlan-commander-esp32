@@ -9,7 +9,7 @@
 
 #include "wlc_ui.h"
 #include "src/boards/wlc_board.h"
-#include "wlc_live_lock.h"
+#include "wlc_screen_lock.h"
 #include "wlc_ui_live.h"
 #include "wlc_usb_s3.h"
 
@@ -158,6 +158,9 @@ struct TouchCal {
 };
 TouchCal g_cal;
 volatile bool g_cal_requested = false;
+bool g_cal_unkept = false;  // made at the locked screen, not stored yet
+bool screen_locked();
+void hold_ask_close();
 uint32_t g_hold_start_ms = 0;
 constexpr uint32_t kHoldToCalibrateMs = 8000;
 
@@ -335,7 +338,7 @@ bool run_touch_calibration() {
   const uint8_t prev_bright = g_backlight;
   set_backlight(255);
   cal_page_open();
-  bool saved = false;
+  bool saved = false, unkept = false;
   bool timed_out = false;
   const char* msg = "Tap the center of the cross";
   for (int attempt = 0; attempt < 3 && !saved && !timed_out; attempt++) {
@@ -367,12 +370,16 @@ bool run_touch_calibration() {
       msg = "Last tap was off. Try again";
       continue;
     }
+    // At the locked screen a new calibration is only a help for typing the PIN: it is stored when the
+    // PIN is right and gone when the screen goes dark.
+    unkept = g_cal.valid && screen_locked();
     g_cal = c;
-    cal_save(c);
+    if (unkept) g_cal_unkept = true;
+    else cal_save(c);
     saved = true;
   }
   lv_obj_add_flag(g_cal_mark, LV_OBJ_FLAG_HIDDEN);
-  cal_page_text(saved ? "Touch saved" : "Touch not changed",
+  cal_page_text(unkept ? "Now enter the PIN" : saved ? "Touch saved" : "Touch not changed",
                 saved ? "" : timed_out ? "No tap for 30 s" : "Taps did not line up");
   lv_refr_now(g_disp);
   delay(saved ? 800 : 2000);
@@ -883,7 +890,7 @@ std::string pairing_payload(const wlc::ui::Snapshot& s) {
 }
 
 void open_qr(const std::string& payload, const std::string& title, const std::string& caption) {
-  if (!g_qr_overlay) return;
+  if (!g_qr_overlay || screen_locked()) return;
   lv_qrcode_update(g_qr, payload.data(), payload.size());
   set_text(g_qr_title, title);
   set_text(g_qr_caption, caption);
@@ -972,10 +979,7 @@ lv_obj_t* g_sub_title = nullptr;
 lv_obj_t* g_sub_body = nullptr;
 void (*g_sub_refresh)() = nullptr;
 
-extern lv_obj_t* g_pin_text;
-
 void close_sub(lv_event_t* = nullptr) {
-  g_pin_text = nullptr;
   g_sub_refresh = nullptr;
   show(g_sub, false);
 }
@@ -1007,7 +1011,7 @@ void build_more_bar() {
 
 bool more_bar_at(int32_t x, int32_t y) {
   if (!g_more_bar || lv_obj_has_flag(g_more_bar, LV_OBJ_FLAG_HIDDEN)) return false;
-  if (g_qr_open || g_boot_waiting) return false;  // something covers it
+  if (g_qr_open || g_boot_waiting || screen_locked()) return false;  // something covers it
   lv_area_t a;
   lv_obj_get_coords(g_more_bar, &a);
   return x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2;
@@ -1038,7 +1042,6 @@ void poll_more_bar() {
 }
 
 lv_obj_t* open_sub(const char* title) {
-  g_pin_text = nullptr;
   lv_obj_clean(g_sub_body);
   set_text(g_sub_title, title);
   g_sub_refresh = nullptr;
@@ -1157,13 +1160,14 @@ const char* reset_reason_text(int r) {
 // ---------------------------------------------------------------------------
 wlc::board::Battery g_bat;
 
-std::string battery_text() {
+std::string battery_text(bool percent = true) {
   if (!g_bat.present || g_bat.percent < 0) return g_bat.external_power ? LV_SYMBOL_USB : "";
   const char* icon = g_bat.percent > 80 ? LV_SYMBOL_BATTERY_FULL
                      : g_bat.percent > 55 ? LV_SYMBOL_BATTERY_3
                      : g_bat.percent > 30 ? LV_SYMBOL_BATTERY_2
                      : g_bat.percent > 10 ? LV_SYMBOL_BATTERY_1
                                       : LV_SYMBOL_BATTERY_EMPTY;
+  if (!percent) return std::string(g_bat.charging || g_bat.full ? LV_SYMBOL_CHARGE " " : "") + icon;
   char buf[40];
   const char* tag = g_bat.percent < 10 ? "LOW " : g_bat.percent < 20 ? LV_SYMBOL_WARNING " " : "";
   snprintf(buf, sizeof(buf), "%s%s%s %d%%", g_bat.charging || g_bat.full ? LV_SYMBOL_CHARGE " " : "",
@@ -1381,16 +1385,53 @@ void on_port_card(lv_event_t* e) {
   open_port_editor((size_t)(uintptr_t)lv_event_get_user_data(e));
 }
 
-// ----- The live view's PIN -----
-wlc::LiveViewLock g_live_lock;
-std::string g_live_mode;            // as last seen in the settings
+// ----- The lock of the screen -----
+// Everything a person can read or change here is behind one PIN. Two barriers, so that a page nobody
+// thought of stays shut: a page on the top layer covers all others, and g_actions refuse (guarded()).
+wlc::ScreenLock g_lock;
+bool g_seen = false;                // the settings of the board have arrived
+size_t g_lock_stamp = 0;            // as last seen in the settings
 std::string g_pin;                  // digits typed so far
-std::string g_pin_port;             // opens when the PIN is right
-lv_obj_t* g_pin_text = nullptr;
 volatile int g_pin_result = 0;      // 0 nothing, 1 checking, 2 right, 3 wrong
+size_t g_pin_stamp = 0;             // the lock whose PIN is being checked
 bool g_pin_was_wrong = false;
 uint32_t g_dark_since = 0;
 constexpr uint32_t kForgetAfterDarkMs = 10 * 60 * 1000;
+constexpr uint32_t kLockWhenNeverDarkMs = 10 * 60 * 1000;
+
+lv_obj_t* g_find = nullptr;         // "Here I am"
+lv_obj_t* g_lock_page = nullptr;    // covers the screen while it is locked
+lv_obj_t* g_lock_front = nullptr;   // name, state and Unlock
+lv_obj_t* g_lock_name = nullptr;
+lv_obj_t* g_lock_state = nullptr;
+lv_obj_t* g_lock_note = nullptr;
+lv_obj_t* g_lock_btn = nullptr;
+lv_obj_t* g_lock_pad = nullptr;     // the PIN page
+lv_obj_t* g_pin_text = nullptr;
+lv_obj_t* g_bar_lock_btn = nullptr; // "Lock" in the status bar
+lv_obj_t* g_more_lock_row = nullptr;
+
+bool has_pin_lock() { return g_last.provisioned && g_last.screen_lock == "pin"; }
+
+bool screen_locked() {
+  if (!g_seen) return true;
+  if (!g_last.provisioned || g_last.screen_lock == "none") return false;
+  return !(g_last.screen_lock == "pin" && g_lock.unlocked());
+}
+
+// The second barrier: whatever page asks, nothing is changed from a locked screen.
+void guard_actions(wlc::ui::Actions& a) {
+  a.stage = [f = a.stage](const std::string& patch, bool auto_confirm, std::string& err) {
+    if (screen_locked()) err = "screen_locked";
+    return !screen_locked() && f && f(patch, auto_confirm, err);
+  };
+  a.confirm = [f = a.confirm]() { return !screen_locked() && f && f(); };
+  a.rollback = [f = a.rollback]() { return !screen_locked() && f && f(); };
+  a.port_live = [f = a.port_live](const std::string& path, uint32_t baud, uint8_t bits, char parity, uint8_t stop) {
+    return !screen_locked() && f && f(path, baud, bits, parity, stop);
+  };
+  a.reboot = [f = a.reboot]() { if (!screen_locked() && f) f(); };
+}
 
 void pin_wipe() {
   std::fill(g_pin.begin(), g_pin.end(), '0');
@@ -1398,17 +1439,16 @@ void pin_wipe() {
 }
 
 void refresh_pin() {
-  if (!g_pin_text) return;
   char buf[80];
-  if (const uint32_t wait = g_live_lock.wait_seconds(wlc::monotonic_ms())) {
-    snprintf(buf, sizeof(buf), "Too many wrong PINs. Wait %lu:%02lu.", (unsigned long)(wait / 60), (unsigned long)(wait % 60));
+  if (const uint32_t wait = g_lock.wait_seconds(wlc::monotonic_ms())) {
+    snprintf(buf, sizeof(buf), "Wrong PIN.\nWait %lu:%02lu.", (unsigned long)(wait / 60), (unsigned long)(wait % 60));
     set_text(g_pin_text, buf);
   } else if (g_pin_result == 1) {
     set_text(g_pin_text, "Checking...");
   } else {
     set_text(g_pin_text, !g_pin.empty()    ? std::string(g_pin.size(), '*')
                          : g_pin_was_wrong ? std::string("Wrong PIN. Try again.")
-                                           : std::string("Enter the PIN of the live view."));
+                                           : std::string("Enter the PIN"));
   }
 }
 
@@ -1417,18 +1457,24 @@ void on_pin_key(lv_event_t* e) {
   const uint32_t id = lv_buttonmatrix_get_selected_button(m);
   const char* key = id == LV_BUTTONMATRIX_BUTTON_NONE ? nullptr : lv_buttonmatrix_get_button_text(m, id);
   if (!key || g_pin_result == 1) return;
+  if (g_lock.wait_seconds(wlc::monotonic_ms())) {  // digits typed now would be part of the next try
+    pin_wipe();
+    refresh_pin();
+    return;
+  }
   if (key[0] >= '0' && key[0] <= '9') {
     if (g_pin.size() < 8) g_pin += key[0];
   } else if (!strcmp(key, LV_SYMBOL_BACKSPACE)) {
     if (!g_pin.empty()) g_pin.pop_back();
-  } else if (g_pin.size() >= 4 && g_live_lock.start_try(wlc::monotonic_ms())) {
+  } else if (g_pin.size() >= 4 && g_lock.start_try(wlc::monotonic_ms())) {
     // The check takes a while on purpose, so it must not hold up the serial ports.
     g_pin_result = 1;
+    g_pin_stamp = g_lock_stamp;
     auto* pin = new std::string(g_pin);
     pin_wipe();
     if (xTaskCreate([](void* p) {
           auto* pin = static_cast<std::string*>(p);
-          const bool right = g_actions.check_live_pin && g_actions.check_live_pin(*pin);
+          const bool right = g_actions.check_screen_pin && g_actions.check_screen_pin(*pin);
           std::fill(pin->begin(), pin->end(), '0');
           delete pin;
           g_pin_result = right ? 2 : 3;
@@ -1441,77 +1487,203 @@ void on_pin_key(lv_event_t* e) {
   refresh_pin();
 }
 
-void open_pin_page(const std::string& port) {
-  static const char* const keys[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
-                                     LV_SYMBOL_BACKSPACE, "0", LV_SYMBOL_OK, ""};
+void lock_show_front(lv_event_t* = nullptr) {
   pin_wipe();
   g_pin_was_wrong = false;
-  g_pin_port = port;
-  lv_obj_t* b = open_sub("Live view");
-  g_pin_text = make_label(b, &lv_font_montserrat_20, kText, "");
-  lv_obj_t* m = lv_buttonmatrix_create(b);
+  show(g_lock_pad, false);
+  show(g_lock_front, true);
+}
+
+void lock_show_pad(lv_event_t*) {
+  if (!has_pin_lock()) return;
+  pin_wipe();
+  g_pin_was_wrong = false;
+  refresh_pin();
+  show(g_lock_front, false);
+  show(g_lock_pad, true);
+}
+
+// What a stranger may know: the name, whether the board works, and how its owner gets in.
+void refresh_lock_front() {
+  const wlc::ui::Snapshot& s = g_last;
+  if (!g_seen) return;
+  set_text(g_lock_name, shown_name(s));
+  size_t online = 0;
+  for (const auto& p : s.ports) online += p.online ? 1 : 0;
+  char buf[160];
+  const bool wifi = s.deployment_mode == "hotspot" || s.deployment_mode == "lan_oob";
+  const char* net = wifi ? (s.active_ip.empty() ? "Network: not connected" : "Network: connected")
+                         : s.usb_connected ? "Network: over USB" : "Network: off";
+  const std::string battery = g_bat.present && g_bat.percent >= 0 ? battery_text() : "";
+  snprintf(buf, sizeof(buf), "Ports online: %u of %u\n%s%s%s", (unsigned)online, (unsigned)s.ports.size(), net,
+           battery.empty() ? "" : "\n", battery.c_str());
+  set_text(g_lock_state, buf);
+  std::string note;
+  if (!has_pin_lock()) {
+    note = "No PIN is set. The owner sets it in the WLAN Commander app, or over SSH: press Ctrl-] and then v.";
+  } else if (s.pending_confirm && s.pending_mine) {
+    snprintf(buf, sizeof(buf), LV_SYMBOL_WARNING " A change is waiting. Unlock to keep it: %lu:%02lu",
+             (unsigned long)(s.confirm_remaining_sec / 60), (unsigned long)(s.confirm_remaining_sec % 60));
+    note = buf;
+  }
+  set_text(g_lock_note, note);
+  show(g_lock_note, !note.empty());
+  show(g_lock_btn, has_pin_lock());
+}
+
+lv_obj_t* make_lock_part() {
+  lv_obj_t* p = lv_obj_create(g_lock_page);
+  lv_obj_set_size(p, g_w, g_h);
+  lv_obj_set_pos(p, 0, 0);
+  lv_obj_set_style_radius(p, 0, 0);
+  lv_obj_set_style_border_width(p, 0, 0);
+  lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_pad_all(p, g_h < 480 ? 10 : 16, 0);
+  lv_obj_set_style_pad_row(p, 8, 0);
+  lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
+  lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+  return p;
+}
+
+void build_lock_page() {
+  g_lock_page = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(g_lock_page, g_w, g_h);
+  lv_obj_set_pos(g_lock_page, 0, 0);
+  lv_obj_set_style_radius(g_lock_page, 0, 0);
+  lv_obj_set_style_border_width(g_lock_page, 0, 0);
+  lv_obj_set_style_pad_all(g_lock_page, 0, 0);
+  lv_obj_set_style_bg_color(g_lock_page, kBg, 0);
+  lv_obj_set_style_bg_opa(g_lock_page, LV_OPA_COVER, 0);
+  lv_obj_remove_flag(g_lock_page, LV_OBJ_FLAG_SCROLLABLE);
+
+  g_lock_front = make_lock_part();
+  make_label(g_lock_front, &lv_font_montserrat_16, kMuted, "Locked");
+  g_lock_name = make_label(g_lock_front, &lv_font_montserrat_28, kText, "Starting");
+  lv_obj_set_style_max_height(g_lock_name, 66, 0);  // two lines, a longer name ends in dots
+  lv_label_set_long_mode(g_lock_name, LV_LABEL_LONG_DOT);
+  g_lock_state = make_label(g_lock_front, &lv_font_montserrat_20, kText, "");
+  g_lock_note = make_label(g_lock_front, &lv_font_montserrat_16, kWarn, "");
+  lv_obj_t* space = lv_obj_create(g_lock_front);  // pushes the button to the lower edge
+  lv_obj_set_size(space, 1, 1);
+  lv_obj_set_style_bg_opa(space, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(space, 0, 0);
+  lv_obj_set_flex_grow(space, 1);
+  g_lock_btn = make_button(g_lock_front, "Unlock", lock_show_pad);
+  show(g_lock_note, false);
+  show(g_lock_btn, false);
+
+  static const char* const keys[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n",
+                                     LV_SYMBOL_BACKSPACE, "0", "OK", ""};
+  g_lock_pad = make_lock_part();
+  lv_obj_t* head = lv_obj_create(g_lock_pad);
+  lv_obj_set_size(head, lv_pct(100), 44);
+  lv_obj_set_style_bg_opa(head, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(head, 0, 0);
+  lv_obj_set_style_pad_all(head, 0, 0);
+  lv_obj_remove_flag(head, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_t* back = make_button_outline(head, LV_SYMBOL_LEFT, lock_show_front);
+  lv_obj_set_size(back, 56, 44);
+  lv_obj_align(back, LV_ALIGN_LEFT_MID, 0, 0);
+  g_pin_text = make_label(head, &lv_font_montserrat_20, kText, "");
+  lv_obj_set_width(g_pin_text, g_w - 56 - 12 - 2 * (g_h < 480 ? 10 : 16));
+  lv_obj_align(g_pin_text, LV_ALIGN_LEFT_MID, 68, 0);
+  lv_obj_t* m = lv_buttonmatrix_create(g_lock_pad);
   lv_buttonmatrix_set_map(m, keys);
-  lv_obj_set_size(m, lv_pct(100), 180);
-  lv_obj_set_style_text_font(m, &lv_font_montserrat_20, 0);
+  lv_obj_set_width(m, lv_pct(100));
+  lv_obj_set_flex_grow(m, 1);
+  lv_obj_set_style_max_height(m, 320, 0);
+  lv_obj_set_style_text_font(m, &lv_font_montserrat_28, 0);
   lv_obj_set_style_pad_all(m, 0, 0);
   lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(m, 0, 0);
   lv_obj_set_style_bg_color(m, kPanel, LV_PART_ITEMS);
+  lv_obj_set_style_bg_color(m, kPressed, static_cast<lv_style_selector_t>(LV_PART_ITEMS) | static_cast<lv_style_selector_t>(LV_STATE_PRESSED));
   lv_obj_set_style_text_color(m, kText, LV_PART_ITEMS);
   lv_obj_add_event_cb(m, on_pin_key, LV_EVENT_VALUE_CHANGED, nullptr);
-  refresh_pin();
-  g_sub_refresh = refresh_pin;
+  show(g_lock_pad, false);
+}
+
+void lock_now(lv_event_t* = nullptr) {
+  if (has_pin_lock()) g_lock.lock();  // sync_lock_page() closes everything before the next picture
+}
+
+// Shows or hides the lock page. Whatever is open when the screen locks is closed, not only covered.
+void sync_lock_page() {
+  static bool shown = true;  // build_lock_page() leaves it open: nothing is shown before the settings are known
+  const bool locked = screen_locked();
+  if (locked == shown) return;
+  shown = locked;
+  if (locked) {
+    close_qr();
+    boot_cancel();
+    hold_ask_close();
+    g_cal_requested = false;
+    wlc::ui::live_close();
+    close_sub();
+    lv_obj_clean(g_sub_body);  // also ends an open list of choices
+    lv_tabview_set_active(g_tabs, kTabHome, LV_ANIM_OFF);
+    lv_obj_scroll_to_y(lv_obj_get_child(lv_tabview_get_content(g_tabs), kTabHome), 0, LV_ANIM_OFF);
+    g_toast_until = 0;
+    show(g_toast, false);
+    lock_show_front();
+    refresh_lock_front();
+  } else if (g_cal_unkept) {
+    g_cal_unkept = false;
+    cal_save(g_cal);
+  }
+  show(g_lock_page, locked);
+  if (locked) lv_obj_move_foreground(g_lock_page);
+  if (locked) lv_obj_move_foreground(g_find);  // "Here I am" and the warning before a wipe stay on top
+  // A finger that is down now belongs to the page that was there before.
+  lv_indev_reset(g_indev, nullptr);
+  g_swallow_touch = true;
 }
 
 void request_live(const std::string& port) {
-  if (g_last.live_view == "open" || (g_last.live_view == "pin" && g_live_lock.unlocked())) {
-    wlc::ui::live_open(port);
-  } else if (g_last.live_view == "pin") {
-    open_pin_page(port);
-  } else {
-    toast("The live view is off. Its owner can switch it on after signing in.");
-  }
+  if (!screen_locked()) wlc::ui::live_open(port);
 }
 
-// Every pass: the answer of the PIN check, and what must be closed or forgotten.
-void poll_live_lock(uint32_t now) {
+// Every pass: the answer of the PIN check, and when the screen locks by itself.
+void poll_lock(uint32_t now) {
   if (g_pin_result >= 2) {
     const bool right = g_pin_result == 2;
     g_pin_result = 0;
-    g_live_lock.finish_try(right, wlc::monotonic_ms());
-    if (right && g_last.live_view == "pin") {
-      close_sub();
-      wlc::ui::live_open(g_pin_port);
-    } else {
-      g_pin_was_wrong = !right;  // said above the keys: a message at the bottom would cover some
-      refresh_pin();
-    }
+    g_lock.finish_try(right, wlc::monotonic_ms());
+    if (g_pin_stamp != g_lock_stamp) g_lock.lock();  // the owner changed the PIN meanwhile
+    g_pin_was_wrong = !right;
+    refresh_pin();
   }
   if (g_screen != ScreenState::Off) {
     g_dark_since = 0;
-    return;
-  }
-  if (!g_dark_since) {
-    g_dark_since = std::max<uint32_t>(1, now);
-    if (g_live_mode == "pin") {
-      g_live_lock.lock();
-      wlc::ui::live_close();
+    if (!g_off_after_ms && now - g_last_activity_ms >= kLockWhenNeverDarkMs) g_lock.lock();
+  } else {
+    g_lock.lock();
+    if (!g_dark_since) {
+      g_dark_since = std::max<uint32_t>(1, now);
+      lock_show_front();
+      if (g_cal_unkept) {
+        g_cal_unkept = false;
+        cal_load();
+      }
+    } else if (g_dark_since != UINT32_MAX && now - g_dark_since >= kForgetAfterDarkMs) {
+      g_dark_since = UINT32_MAX;
+      wlc::ui::live_forget();
     }
-  } else if (g_dark_since != UINT32_MAX && now - g_dark_since >= kForgetAfterDarkMs) {
-    g_dark_since = UINT32_MAX;
-    wlc::ui::live_forget();
   }
+  sync_lock_page();
 }
 
 // Once a second, with the settings of the board.
-void sync_live(const wlc::ui::Snapshot& s) {
-  if (s.live_view != g_live_mode) {
-    g_live_mode = s.live_view;
-    g_live_lock.lock();
+void sync_lock(const wlc::ui::Snapshot& s) {
+  const size_t stamp = s.screen_lock_stamp * 2 + (s.provisioned ? 1 : 0);
+  if (!g_seen || stamp != g_lock_stamp) {
+    g_lock_stamp = stamp;
+    g_lock.lock();
     wlc::ui::live_close();
     wlc::ui::live_forget();
-    wlc::ui::live_keep(g_live_mode != "off");
+    wlc::ui::live_keep(!s.provisioned || !s.screen_lock.empty());
   }
+  g_seen = true;
   static std::vector<std::string> online;
   std::vector<std::string> next;
   for (const auto& p : s.ports) if (p.online) next.push_back(p.path);
@@ -1519,6 +1691,12 @@ void sync_live(const wlc::ui::Snapshot& s) {
     if (std::find(next.begin(), next.end(), path) == next.end()) wlc::ui::live_forget_port(path);
   }
   online = next;
+  show(g_bar_lock_btn, has_pin_lock());
+  lv_obj_set_width(g_host_lbl, g_w - (!has_pin_lock() ? 110 : g_w >= 320 ? 178 : 130));
+  show(g_more_lock_row, has_pin_lock());
+  refresh_lock_front();
+  refresh_pin();  // the wait counts down
+  sync_lock_page();
 }
 
 void on_port_live(lv_event_t* e) {
@@ -1656,6 +1834,9 @@ void open_display_page(lv_event_t*) {
   lv_obj_t* d = make_dropdown(b, "1 minute\n2 minutes\n5 minutes\n10 minutes\nNever (uses more battery)", sel);
   lv_obj_add_event_cb(d, on_off_after, LV_EVENT_VALUE_CHANGED, nullptr);
   make_label(b, &lv_font_montserrat_16, kMuted, "The screen dims first. The first tap only wakes it.");
+  if (has_pin_lock()) {
+    make_label(b, &lv_font_montserrat_16, kMuted, "It locks when it goes dark, and with Never 10 minutes after the last touch.");
+  }
   if (g_board->set_upside_down(g_upside_down)) {
     make_button_outline(b, LV_SYMBOL_REFRESH " Turn the screen", on_turn);
   }
@@ -1907,7 +2088,6 @@ void hold_feedback() {
 }
 
 // ----- Find me and the wipe warning: the whole screen is the signal -----
-lv_obj_t* g_find = nullptr;
 lv_obj_t* g_find_lbl = nullptr;
 uint32_t g_find_until = 0;
 uint32_t g_wipe_until = 0;
@@ -1979,6 +2159,20 @@ void build_ui() {
   lv_obj_set_style_text_color(g_batt_lbl, kText, 0);
   lv_label_set_text(g_batt_lbl, "");
   lv_obj_align(g_batt_lbl, LV_ALIGN_RIGHT_MID, 0, 0);
+  g_bar_lock_btn = lv_button_create(bar);
+  lv_obj_set_size(g_bar_lock_btn, 58, 28);
+  lv_obj_align(g_bar_lock_btn, LV_ALIGN_RIGHT_MID, g_w >= 320 ? -98 : -50, 0);
+  lv_obj_set_style_shadow_width(g_bar_lock_btn, 0, 0);
+  lv_obj_set_style_radius(g_bar_lock_btn, 6, 0);
+  lv_obj_set_style_bg_color(g_bar_lock_btn, kBorder, 0);
+  lv_obj_set_style_bg_color(g_bar_lock_btn, kPressed, LV_STATE_PRESSED);
+  lv_obj_add_event_cb(g_bar_lock_btn, lock_now, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* lock_lbl = lv_label_create(g_bar_lock_btn);
+  lv_obj_set_style_text_font(lock_lbl, &lv_font_montserrat_16, 0);
+  lv_obj_set_style_text_color(lock_lbl, kText, 0);
+  lv_label_set_text(lock_lbl, "Lock");
+  lv_obj_center(lock_lbl);
+  show(g_bar_lock_btn, false);
 
   // Tabs, icon above label: at the bottom, or at the left on a wide screen
   g_tabs = lv_tabview_create(scr);
@@ -2071,6 +2265,8 @@ void build_ui() {
 
   // More
   style_page(more);
+  g_more_lock_row = make_row(more, LV_SYMBOL_EYE_CLOSE "  Lock the screen", lock_now);
+  show(g_more_lock_row, false);
   make_row(more, LV_SYMBOL_IMAGE "  Display and sound", open_display_page);
   make_row(more, LV_SYMBOL_USB "  USB mode", open_usb_page);
   make_row(more, LV_SYMBOL_WIFI "  Connection mode", open_mode_page);
@@ -2109,6 +2305,7 @@ void build_ui() {
   build_overlays();
   build_hold_ui();
   build_find_me();
+  build_lock_page();
 }
 
 }  // namespace
@@ -2160,6 +2357,7 @@ namespace ui {
 
 void begin(const Actions& actions) {
   g_actions = actions;
+  guard_actions(g_actions);
   prefs_load();
   g_board = wlc::board::driver();
   if (!g_board || !g_board->begin()) {
@@ -2201,7 +2399,7 @@ void begin(const Actions& actions) {
   lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(indev, touch_cb);
 
-  g_live_lock.begin(
+  g_lock.begin(
       []() -> uint32_t {
         Preferences p;
         if (!p.begin("wlc_ui", true)) return 0;
@@ -2264,7 +2462,6 @@ void poll() {
 
   // Stay awake while something needs the user's eyes.
   const bool finding = poll_find_me(now);
-  poll_live_lock(now);
   poll_more_bar();
   wlc::ui::live_poll(g_screen != ScreenState::Off);
 
@@ -2279,6 +2476,7 @@ void poll() {
         g_last_activity_ms = now - g_off_after_ms;
         g_side_dark = true;
       } else {
+        if (g_screen == ScreenState::On) lock_now();  // a screen that never goes dark locks all the same
         g_last_activity_ms = now;
         g_side_dark = false;
       }
@@ -2287,8 +2485,8 @@ void poll() {
   }
 
   // On the charger the live view stays lit; on the battery it goes dark like everything else.
-  // Behind a PIN it always goes dark: that is what locks it again.
-  const bool watching = live_is_open() && g_live_mode == "open" && g_bat.external_power && !g_side_dark;
+  // With a PIN it always goes dark: that is what locks the screen again.
+  const bool watching = live_is_open() && !has_pin_lock() && g_bat.external_power && !g_side_dark;
   const bool busy = finding || watching || g_qr_open || g_last.pending_confirm || g_boot_waiting;
   if (busy) g_last_activity_ms = now;
   if (g_side_dark && now - g_last_activity_ms < g_off_after_ms) g_side_dark = false;
@@ -2300,6 +2498,7 @@ void poll() {
   } else if (g_screen != ScreenState::On && !g_swallow_touch) {
     set_screen(ScreenState::On);
   }
+  poll_lock(now);
 
   static uint32_t last_tick = 0;
   if (now - last_tick >= 250) {
@@ -2416,18 +2615,18 @@ void update(const Snapshot& s) {
 #endif
   if (!g_disp) return;
   g_last = s;
-  sync_live(s);
   char buf[240];
 
   // Status bar
   set_text(g_host_lbl, shown_name(s));
   if (!g_board->battery(g_bat)) g_bat = {};
-  set_text(g_batt_lbl, battery_text());
+  set_text(g_batt_lbl, battery_text(!has_pin_lock() || g_w >= 320));  // a narrow screen needs the room for "Lock"
   if (g_bat.percent >= 0 && g_bat.percent < 10 && !g_bat.charging && !g_low_warned) {
     g_low_warned = true;
     toast("Battery low. Charge soon.", ToastKind::Warn);
   }
   if (g_bat.percent >= 15) g_low_warned = false;
+  sync_lock(s);
   lv_obj_set_style_text_color(g_batt_lbl, g_bat.percent >= 0 && g_bat.percent < 10 ? kBad
                                           : g_bat.percent >= 0 && g_bat.percent < 20 ? kWarn
                                                                              : kText, 0);

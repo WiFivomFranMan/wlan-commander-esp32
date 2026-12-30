@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark">
+<title>WC console</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/x.css">
+<style>
+:root{--bg:#0b1118;--panel:#131c26;--line:#263442;--text:#e8eef4;--dim:#93a4b5;--accent:#6fd3e6;--ink:#06222a;--ok:#5bd38a;--warn:#f2b950;--bad:#ff7b72;--r:10px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 14px;min-height:42px}
+button:hover{border-color:var(--accent)}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--ink);font-weight:650}
+button.quiet{background:none;border-color:transparent;color:var(--dim)}
+button.quiet:hover{color:var(--text)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+input,select{background:#0a1016;border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-height:42px;width:100%}
+label{display:block;font-weight:600;margin:0 0 6px}
+.dim{color:var(--dim)} .small{font-size:14px} [hidden]{display:none!important}
+
+/* Sign in */
+#in{min-height:100%;display:grid;place-items:center;padding:20px}
+.card{width:min(420px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px}
+.card h1{font-size:24px;margin:0 0 2px} .card form{display:grid;gap:16px;margin-top:20px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;border:1px solid var(--line);border-radius:9px;padding:3px;background:#0a1016}
+.seg button{border:0;background:none;min-height:38px;padding:6px}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--ink);font-weight:650}
+.err{color:var(--bad);margin:0} .note{border-top:1px solid var(--line);margin-top:22px;padding-top:16px}
+
+/* Console */
+#app{height:100dvh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:6px;padding:8px 14px;border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--bad)} .dot.on{background:var(--ok)}
+.state{margin:0 auto 0 8px;white-space:nowrap}
+nav{display:flex;gap:10px;padding:12px 14px 0;overflow-x:auto}
+nav button{flex:1 1 0;min-width:148px;max-width:340px;text-align:left;border-radius:var(--r) var(--r) 0 0;border-bottom:0;padding:10px 16px;background:none;color:var(--dim)}
+nav button b{display:block;font-size:19px;color:inherit} nav button[aria-selected=true]{background:#05090d;border-color:var(--accent);color:var(--text);box-shadow:inset 0 3px var(--accent)}
+nav .new{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--warn);margin-left:8px;vertical-align:middle}
+.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:#05090d;border-top:1px solid var(--line)}
+.tools label{margin:0;font-weight:500;color:var(--dim)} .tools select{width:auto} .tools .sp{flex:1}
+.ask{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:#2b2210;border-block:1px solid #5b4615}
+#term{flex:1;min-height:0;background:#05090d;padding:6px 8px 6px 14px;overflow:auto hidden}
+.keys{display:none;gap:6px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));overflow-x:auto;border-top:1px solid var(--line)}
+.keys button{flex:1 0 auto;min-width:46px;padding:6px 10px} .keys button[aria-pressed=true]{background:var(--accent);color:var(--ink)}
+.xterm{height:100%} .xterm-viewport{background:#05090d!important}
+
+/* Settings and log: a side panel, on a phone the whole page */
+dialog{color:inherit;background:var(--panel);border:0;border-left:1px solid var(--line);margin:0 0 0 auto;height:100dvh;max-height:none;width:min(480px,100%);max-width:none;padding:0;overflow-y:auto}
+dialog::backdrop{background:#0009}
+dialog .top{position:sticky;top:0;background:var(--panel);display:flex;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line);z-index:1}
+dialog h2{margin:0;font-size:21px} section{padding:18px 20px;border-bottom:1px solid var(--line)} section h3{margin:0 0 4px;font-size:17px} section p{margin:0 0 12px}
+.pick{display:grid;gap:8px} .pick label{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;align-items:center;border:1px solid var(--line);border-radius:9px;padding:11px 13px;margin:0;cursor:pointer}
+.pick label:has(:checked){border-color:var(--accent);background:#10262e} .pick input{width:19px;height:19px;min-height:0;accent-color:var(--accent);grid-row:1/3} .pick span{font-weight:400;color:var(--dim);font-size:14px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px} .act{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px;align-items:center}
+pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;margin:0;padding:18px 20px}
+#say{position:fixed;left:50%;bottom:74px;translate:-50% 0;background:var(--text);color:#10161c;border-radius:9px;padding:10px 16px;max-width:92vw;z-index:9}
+@media (max-width:700px){header button.wide{display:none} .state{display:none} header h1{margin-right:auto} nav{padding-top:10px;gap:8px} nav button{min-width:0;padding:8px 12px} nav button b{font-size:17px} .keys{display:flex} #term{padding:4px 4px 4px 8px} .tools .opt{display:none}}
+@media (pointer:coarse){.keys{display:flex}}
+</style>
+</head>
+<body>
+<main id="in">
+  <div class="card">
+    <h1 class="name">WC console</h1>
+    <div class="dim">Serial console</div>
+    <form id="login">
+      <div class="seg" role="group" aria-label="Sign in as">
+        <button type="button" data-user="admin" aria-pressed="true">Owner</button>
+        <button type="button" data-user="smarthands" aria-pressed="false">Helper</button>
+      </div>
+      <div><label for="pw" id="pwl">Admin password</label><input id="pw" type="password" autocomplete="current-password" required></div>
+      <p class="err" id="lerr" role="alert" hidden></p>
+      <button class="main">Sign in</button>
+    </form>
+    <p class="note dim small">The connection is encrypted. This board made its certificate itself, so your browser warns you the first time. The fingerprint in that warning must be the one on the board’s screen under <b>More › Device info</b>.</p>
+  </div>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <span class="dot" id="dot"></span><h1 class="name"></h1><span class="state dim small" id="state"></span>
+    <button class="quiet wide" id="find">Find it</button>
+    <button class="quiet wide" id="log">Log</button>
+    <button class="quiet" id="set">Settings</button>
+    <button class="quiet" id="out">Sign out</button>
+  </header>
+  <nav role="tablist" aria-label="Ports" id="tabs"></nav>
+  <div class="tools">
+    <label for="baud">Speed</label><select id="baud"></select><span class="dim small opt" id="frame"></span>
+    <button id="guess" hidden></button><span class="sp"></span>
+    <button id="brk" title="Holds the line low for 250 ms">Send break</button><button class="opt" id="clr">Clear</button>
+  </div>
+  <div class="ask" id="ask" hidden><span id="askt"></span><button class="main" id="now">Use until restart</button><button id="keep">Use always</button><button class="quiet" id="no">Cancel</button></div>
+  <div id="term" role="tabpanel"></div>
+  <div class="keys" id="keys" aria-label="Extra keys"></div>
+</div>
+
+<dialog id="sd" aria-labelledby="st"><div class="top"><h2 id="st">Settings</h2><button class="quiet" data-close>Done</button></div><div id="sb"></div></dialog>
+<dialog id="ld" aria-labelledby="lt"><div class="top"><h2 id="lt">Log</h2><button class="quiet" data-close>Done</button></div><pre id="lp"></pre></dialog>
+<div id="say" role="status" hidden></div>
+
+<script src="/x.js"></script>
+<script src="/f.js"></script>
+<script>
+const $=id=>document.getElementById(id), RATES=[1200,2400,4800,9600,19200,38400,57600,115200,230400,460800,921600];
+let user='admin', csrf='', me=null, cur=null, terms={}, link=null, ctrl=false, sayT=0;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function say(t){$('say').textContent=t;$('say').hidden=false;clearTimeout(sayT);sayT=setTimeout(()=>$('say').hidden=true,3500)}
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',credentials:'same-origin',headers:{'X-WLC-CSRF':csrf,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+  if(r.status===401&&me){leave('You were signed out.');throw 0} return r.json()}
+const ctl=o=>api('/api/ctl',o);
+const WORDS={invalid_credentials:'That is not right. Check the password.',rate_limited:'Too many tries. Wait a moment.',change_waits_for_keep:'Another change is still on trial. Try again in 90 seconds.',screen_pin_4_to_8_digits:'A PIN has 4 to 8 digits.',admin_password_min_8_chars:'The password needs 8 characters or more.'};
+const words=e=>WORDS[e]||'The board did not accept this ('+e+').';
+
+/* Sign in and out */
+document.querySelectorAll('[data-user]').forEach(b=>b.onclick=()=>{user=b.dataset.user;document.querySelectorAll('[data-user]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('pwl').textContent=user==='admin'?'Admin password':'Helper PIN';$('pw').inputMode=user==='admin'?'text':'numeric';$('pw').focus()});
+$('login').onsubmit=async e=>{e.preventDefault();$('lerr').hidden=true;let r;try{r=await api('/api/login',{username:user,password:$('pw').value})}catch{r={error:'no answer'}}
+  $('pw').value='';if(!r.ok){$('lerr').textContent=words(r.error);$('lerr').hidden=false;return} csrf=r.csrf;enter()};
+function leave(t){me=null;csrf='';link&&link.close();link=null;for(const k in terms)terms[k].t.dispose();terms={};$('term').textContent='';$('app').hidden=true;$('in').hidden=false;document.querySelectorAll('dialog[open]').forEach(d=>d.close());if(t){$('lerr').textContent=t;$('lerr').hidden=false}}
+$('out').onclick=async()=>{try{await api('/api/logout',{})}catch{} leave()};
+async function enter(){me=await api('/api/state');$('in').hidden=true;$('app').hidden=false;names();tabs();open(me.ports[0].path);connect()}
+function names(){document.querySelectorAll('.name').forEach(n=>n.textContent=me.name);document.title=me.name+' · WC console';$('set').hidden=$('log').hidden=me.role!=='admin'}
+
+/* Ports */
+const port=p=>me.ports.find(x=>x.path===p);
+function tabs(){$('tabs').innerHTML=me.ports.map(p=>`<button role="tab" data-p="${esc(p.path)}" aria-selected="${p.path===cur}"><b>${esc(p.label)}${p.fresh?'<i class="new" title="New text"></i>':''}</b><span class="small">${esc(p.what)} · ${p.online?p.baud:'not connected'}</span></button>`).join('');
+  $('tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>open(b.dataset.p))}
+function term(p){if(terms[p])return terms[p];
+  const el=document.createElement('div');el.style.height='100%';$('term').append(el);  /* visible while it is made, so that it can measure its letters */
+  const t=new Terminal({fontSize:innerWidth<700?12:15,fontFamily:'ui-monospace,SFMono-Regular,Menlo,Consolas,monospace',cursorBlink:true,scrollback:4000,theme:{background:'#05090d',foreground:'#dbe5ee',cursor:'#6fd3e6',green:'#5bd38a',brightGreen:'#7ee2a4',yellow:'#f2b950',red:'#ff7b72',blue:'#79b8ff',cyan:'#6fd3e6'}}),f=new FitAddon.FitAddon();
+  t.loadAddon(f);t.open(el);t.onData(d=>{if(ctrl&&d.length===1){d=String.fromCharCode(d.toUpperCase().charCodeAt(0)&31);hold(false)} link&&link.send(p,d)});terms[p]={t,f,el};fit(p);el.hidden=p!==cur;return terms[p]}
+/* Equipment counts on 80 columns: a narrow screen scrolls sideways, or every table would break. */
+function fit(p){const {t,f,el}=terms[p];el.style.width='100%';const d=f.proposeDimensions();if(!d||!d.rows)return;if(d.cols>=80)return t.resize(d.cols,d.rows);
+  el.style.width=Math.ceil(80*(el.clientWidth-14)/d.cols)+22+'px';t.resize(80,d.rows)}
+function open(p){cur=p;const x=term(p);for(const k in terms)terms[k].el.hidden=k!==p;port(p).fresh=false;tabs();tools();fit(p);$('term').scrollLeft=0;x.t.focus()}
+function tools(){const p=port(cur);$('baud').innerHTML=RATES.map(r=>`<option${r===p.baud?' selected':''}>${r}</option>`).join('');$('frame').textContent=p.frame;$('ask').hidden=true;
+  $('guess').hidden=!p.guess||p.guess===p.baud;$('guess').textContent='Looks like '+p.guess+' · use it';$('dot').classList.toggle('on',!!link&&link.up);$('state').textContent=link&&link.up?'Connected'+(me.role==='admin'?'':' as a helper'):'Connecting…'}
+$('baud').onchange=()=>{const p=port(cur),v=+$('baud').value;if(v===p.baud){$('ask').hidden=true;return}
+  $('askt').textContent=`${p.label}: ${p.baud} to ${v}?`;$('keep').hidden=me.role!=='admin';$('ask').hidden=false};
+async function speed(v,keep){const p=port(cur),r=await api('/api/port',{port:cur,baud:v,keep});if(!r.ok)return say(words(r.error));p.baud=v;tabs();tools();say(keep?'Saved, also for after a restart.':'In use until the board restarts.')}
+$('now').onclick=()=>speed(+$('baud').value,false);$('keep').onclick=()=>speed(+$('baud').value,true);$('no').onclick=tools;$('guess').onclick=()=>speed(port(cur).guess,false);
+$('brk').onclick=async()=>{const r=await api('/api/break',{port:cur,duration_ms:250});say(r.ok?'Break sent.':words(r.error));term(cur).t.focus()};
+$('clr').onclick=()=>{term(cur).t.clear();term(cur).t.focus()};
+$('find').onclick=async()=>{await ctl({cmd:'identify',duration_ms:10000});say('The light blinks for 10 seconds.')};
+$('log').onclick=async()=>{$('lp').textContent='…';$('ld').showModal();const r=await ctl({cmd:'flight_log',max_bytes:16384});$('lp').textContent=r.text||'Nothing yet.'};
+
+/* The line to the board: one live connection for all ports */
+function connect(){const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/ws');ws.binaryType='arraybuffer';const E=new TextEncoder();
+  link={up:false,close(){ws.onclose=null;ws.close()},send(p,d){if(ws.readyState===1){const i=me.ports.indexOf(port(p)),b=E.encode(d),u=new Uint8Array(b.length+1);u[0]=i;u.set(b,1);ws.send(u)}}};
+  ws.onopen=()=>{link.up=true;tools()};ws.onmessage=e=>{const u=new Uint8Array(e.data),p=me.ports[u[0]];if(!p)return;term(p.path).t.write(u.subarray(1));if(p.path!==cur&&!p.fresh){p.fresh=true;tabs()}};
+  ws.onclose=()=>{if(!me)return;link.up=false;tools();setTimeout(()=>me&&connect(),1500)}}
+
+/* Keys a phone does not have */
+const KEYS=[['Esc','\x1b'],['Tab','\t'],['Ctrl',0],['↑','\x1b[A'],['↓','\x1b[B'],['←','\x1b[D'],['→','\x1b[C'],['Ctrl-C','\x03']];
+$('keys').innerHTML=KEYS.map((k,i)=>`<button data-k="${i}"${k[1]===0?' id="ck" aria-pressed="false"':''}>${k[0]}</button>`).join('');
+function hold(v){ctrl=v;$('ck').setAttribute('aria-pressed',v)}
+$('keys').querySelectorAll('button').forEach(b=>{b.onpointerdown=e=>e.preventDefault();b.onclick=()=>{const k=KEYS[b.dataset.k][1];if(k===0)hold(!ctrl);else link&&link.send(cur,k);term(cur).t.focus()}});
+new ResizeObserver(()=>cur&&terms[cur]&&fit(cur)).observe($('term'));
+
+/* Settings, for the owner */
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('dialog').close());
+$('set').onclick=()=>{settings();$('sd').showModal()};
+function settings(){const s=me.settings,lock=me.screen?`<section><h3>Lock of the board’s screen</h3>${s.screen_lock==='unset'?'<p class="dim small">No PIN is set yet, so the screen stays locked.</p>':''}<form id="fl"><div class="pick">
+${[['pin','With a PIN','Locked, the screen shows only the name and whether the board works. It locks when it goes dark.'],['none','No lock','Anybody at the board can change its settings and read its ports.']].map(([v,a,b])=>`<label><input type="radio" name="lv" value="${v}"${(s.screen_lock==='none')===(v==='none')?' checked':''}>${a}<span>${b}</span></label>`).join('')}</div>
+<div id="lpin" style="margin-top:12px"${s.screen_lock==='none'?' hidden':''}><label for="pin">${s.pin_set?'New PIN, 4 to 8 digits':'PIN, 4 to 8 digits'}</label><input id="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="off"></div>
+<div class="act"><button class="main">Save</button></div></form></section>`:'';
+$('sb').innerHTML=`${lock}<section><h3>Name</h3><form id="fn"><input id="nm" value="${esc(me.name)}" maxlength="32" aria-label="Name" autocomplete="off"><div class="act"><button class="main">Save</button></div></form></section>
+<section><h3>Speed after a restart</h3><form id="fs"><div class="pair">${me.ports.filter(p=>p.fixed).map((p,i)=>`<div><label for="sp${i}">${esc(p.label)}</label><select id="sp${i}" data-p="${esc(p.path)}">${RATES.map(r=>`<option${r===p.saved?' selected':''}>${r}</option>`).join('')}</select></div>`).join('')}</div><div class="act"><button class="main">Save</button></div></form></section>
+<section><h3>Who can sign in here</h3><p class="dim small">A helper can use the ports and see nothing of the settings.</p><form id="fw"><div class="pair"><div><label for="ap">New admin password</label><input id="ap" type="password" minlength="8" autocomplete="new-password" placeholder="Unchanged"></div><div><label for="hp">New helper PIN</label><input id="hp" type="password" inputmode="numeric" minlength="6" maxlength="8" autocomplete="off" placeholder="${s.helper?'Unchanged':'No helper yet'}"></div></div><div class="act"><button class="main">Save</button></div></form></section>
+<section><h3>This board</h3><p class="dim small">${esc(s.about)}</p><div class="act"><button id="f2">Find it</button><button id="l2">Log</button><button id="rb">Restart the board</button></div></section>`;
+const on=(id,f)=>{const e=$(id);if(e)e.onsubmit=ev=>{ev.preventDefault();f()}};
+document.querySelectorAll('[name=lv]').forEach(r=>r.onchange=()=>$('lpin').hidden=r.value!=='pin');
+on('fl',async()=>{const v=document.querySelector('[name=lv]:checked').value,pin=$('pin').value;if(v==='pin'&&!/^[0-9]{4,8}$/.test(pin))return say(WORDS.screen_pin_4_to_8_digits);done(await api('/api/screen-lock',{mode:v,pin}),()=>{s.screen_lock=v;s.pin_set=v==='pin'})});
+on('fn',()=>change({hostname:$('nm').value.trim()},()=>{me.name=$('nm').value.trim();names()}));
+on('fs',()=>{const p={};$('fs').querySelectorAll('select').forEach(x=>p[x.dataset.p]={baud:+x.value});change({ports:p})});
+on('fw',()=>{const c={};if($('ap').value)c.admin_password=$('ap').value;if($('hp').value){c.smarthands_enabled=true;c.smarthands_password=$('hp').value}if(Object.keys(c).length)change(c,settings)});
+$('f2').onclick=$('find').onclick;$('l2').onclick=()=>{$('sd').close();$('log').onclick()};
+$('rb').onclick=async()=>{await api('/api/restart',{});say('The board restarts. This page comes back by itself.')}}
+function done(r,ok){if(r.ok){ok&&ok();say('Saved.')}else say(words(r.error))}
+/* The board tries a change for 90 seconds; this page is still connected, so it keeps it. */
+async function change(c,ok){const r=await ctl({cmd:'stage_config',config:c});if(!r.ok)return done(r);done(await ctl({cmd:'confirm_config',token:r.confirm_token}),async()=>{me={...me,...await api('/api/state')};tabs();tools();ok&&ok()})}
+api('/api/hello').then(h=>{if(h.name)document.querySelectorAll('.name').forEach(n=>n.textContent=h.name)}).catch(()=>{});
+</script>
+</body>
+</html>

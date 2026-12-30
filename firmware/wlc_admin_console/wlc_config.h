@@ -39,10 +39,10 @@ struct DeviceConfig {
   bool ble_long_range = false;
   bool uart1_hw_flow = false;
 
-  // Live view on boards with a screen: off | pin | open. Empty: never chosen, see live_view_mode().
-  std::string live_view;
-  std::string live_view_pin_hash;
-  std::string live_view_mode() const { return !provisioned ? "open" : live_view.empty() ? "off" : live_view; }
+  // Lock of the touch screen: "pin" or "none". Empty: never chosen, and then a board that is set up
+  // stays locked until its owner chooses. Before the setup nobody owns the board: no lock.
+  std::string screen_lock;
+  std::string screen_pin_hash;
   std::string default_port = "/dev/ttyS1";
 
   // Auth credentials
@@ -142,7 +142,10 @@ class ConfigStore {
   std::vector<AuthorizedKey> parsed_authorized_keys() const;
 
   bool is_provisioned() const;
-  bool verify_live_view_pin(const std::string& pin) const;
+  bool verify_screen_pin(const std::string& pin) const;
+  // Changes only the screen lock and keeps it at once: it cannot cut a connection, so there is nothing
+  // to try for 90 seconds, and the speeds of the ports stay as they are now. `pin` is used for "pin".
+  bool set_screen_lock(const std::string& mode, const std::string& pin, std::string& error_out);
   bool has_pending_confirm() const;
   uint32_t pending_confirm_remaining_sec(uint64_t now_ms) const;
   std::string pending_token() const;

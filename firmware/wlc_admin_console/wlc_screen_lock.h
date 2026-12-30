@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Guards the live view with a PIN: five tries, then a wait that doubles. No Arduino code, so the
+// Guards the touch screen with a PIN: five tries, then a wait that doubles. No Arduino code, so the
 // host tests cover it.
 
 #pragma once
@@ -15,7 +15,7 @@
 
 namespace wlc {
 
-class LiveViewLock {
+class ScreenLock {
  public:
   using Load = std::function<uint32_t()>;
   using Save = std::function<void(uint32_t)>;

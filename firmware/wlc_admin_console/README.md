@@ -66,6 +66,20 @@ Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [bo
 
 `build.sh` writes no folder or user names of the build computer into the image, and the same source, revision, build time and tool versions give the same bytes in any folder. It takes the revision and build time from git, or from the file `SOURCE_REVISION` in a source archive.
 
+## The menu in an SSH session
+
+Press **Ctrl-]**, then one key:
+
+| Key | What it does |
+|---|---|
+| `1` to `9` | Switch to that port. The welcome lines name the ports |
+| `b` | Send a break of 250 ms |
+| `l` | Show the end of the log |
+| `i` | Blink the light for 10 seconds |
+| `v` | Lock of the board's screen: a new PIN, or no lock. Only on boards with a screen, and only for the owner |
+| `q` | End the session |
+| Ctrl-] again | Send Ctrl-] itself to the equipment |
+
 ## State and what was tested on real hardware
 
 **State:** Beta (`2026.12.19+dev0006`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0006/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
@@ -81,7 +95,7 @@ It is built from commit `86a0cab`. There is no released firmware for boards with
   - The Android app over the hotspot (from an emulator): pairing file, ports, typing, saving a setting.
   - Update from `dev0004` and back; the setup page from an empty board to the pairing file; the undo of a change after 90 seconds; admin password and helper PIN.
   - Boot-button power-up hold guard (`WLC_BOOT_HELD_AT_POWERUP`) and `prov=0/1` status reporting.
-- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,276/1,276 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
+- **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,409/1,409 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
 - **Never tried on real hardware:**
   - iPhone and iPad app connection against a physical console board.
   - Joining an existing 2.4 GHz Wi-Fi LAN (`lan_oob`) and 802.1X EAP authentication.

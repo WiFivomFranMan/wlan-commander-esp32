@@ -11,6 +11,14 @@
 
 namespace wlc {
 
+namespace {
+// The lock of the screen is only changed after a sign-in. It is no protection against somebody with
+// BOOT and a cable: that way can set a new admin password.
+bool changes_screen_lock(const JsonValue& patch) {
+  return patch.get("screen_lock") || patch.get("screen_pin") || patch.get("live_view") || patch.get("live_view_pin");
+}
+}  // namespace
+
 ControlRpc::ControlRpc(ConfigStore* cfg, SerialMux* mux, FlightRecorder* flight_log)
     : cfg_(cfg), mux_(mux), flight_log_(flight_log) {}
 
@@ -121,6 +129,7 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     resp.set("ports_online", JsonValue::make_int(mux_ ? static_cast<int64_t>(mux_->online_port_count()) : 0));
     resp.set("mesh_peers", JsonValue::make_int(effects_.get_mesh_peer_count ? static_cast<int64_t>(effects_.get_mesh_peer_count()) : 0));
     resp.set("status_line", JsonValue::make_string(format_status_line(ctx.now_ms)));
+    resp.set("screen", JsonValue::make_bool(effects_.has_screen));
     {
       Ed25519Keypair hk = cfg_->host_keypair();
       if (hk.valid) {
@@ -144,9 +153,8 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     }
     const JsonValue* cfg_obj = req.get("config");
     if (!cfg_obj) cfg_obj = &req;  // allow flat or nested {"cmd":"provision","config":{...}}
-    // This setting is only changed after a sign-in. It is no protection against somebody with BOOT and a cable.
-    if (!unprovisioned && !ctx.authenticated && (cfg_obj->get("live_view") || cfg_obj->get("live_view_pin"))) {
-      return error_resp("live_view_needs_sign_in").dump();
+    if (!unprovisioned && !ctx.authenticated && changes_screen_lock(*cfg_obj)) {
+      return error_resp("screen_lock_needs_sign_in").dump();
     }
     std::string err;
     if (!cfg_->provision(*cfg_obj, err)) {
@@ -180,9 +188,8 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     if (!cfg_obj || !cfg_obj->is_object()) {
       return error_resp("missing_config_object").dump();
     }
-    // This setting is only changed after a sign-in. It is no protection against somebody with BOOT and a cable.
-    if (!unprovisioned && !ctx.authenticated && (cfg_obj->get("live_view") || cfg_obj->get("live_view_pin"))) {
-      return error_resp("live_view_needs_sign_in").dump();
+    if (!unprovisioned && !ctx.authenticated && changes_screen_lock(*cfg_obj)) {
+      return error_resp("screen_lock_needs_sign_in").dump();
     }
     std::string token, err;
     bool needs_reboot = false;

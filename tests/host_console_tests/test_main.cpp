@@ -13,7 +13,7 @@
 #include "wlc_json.h"
 #include "wlc_platform.h"
 #include "wlc_serial_mux.h"
-#include "wlc_live_lock.h"
+#include "wlc_screen_lock.h"
 #include "wlc_ssh_server.h"
 #include "wlc_term.h"
 
@@ -1715,6 +1715,115 @@ void test_rx_listener_is_finished_when_removed() {
   EXPECT_TRUE(heard > 0);
 }
 
+void test_ssh_menu_ports_and_screen_lock() {
+  std::cout << "[TEST] SSH welcome lines, port switch and the screen lock in the Ctrl-] menu..." << std::endl;
+  MemoryKvBackend kv;
+  ConfigStore cfg(&kv, nullptr);
+  EXPECT_TRUE(cfg.load(100));
+  std::string err;
+  EXPECT_TRUE(!cfg.set_screen_lock("none", "", err));  // not set up yet: nobody owns the board
+  EXPECT_EQ(err, std::string("not_set_up"));
+  JsonValue p = JsonValue::make_object();
+  p.set("security_tier", JsonValue::make_string("gobag_rescue"));
+  p.set("admin_password", JsonValue::make_string("AdminPass123!"));
+  p.set("smarthands_enabled", JsonValue::make_bool(true));
+  p.set("smarthands_password", JsonValue::make_string("HandsPin99"));
+  p.set("default_port", JsonValue::make_string("/dev/ttyS1"));
+  EXPECT_TRUE(cfg.provision(p, err));
+
+  SerialMux mux(nullptr);
+  MockSerialPort u1, u2;
+  SerialPortInfo pi1{"/dev/ttyS1", "uart", "port1", 9600, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0};
+  SerialPortInfo pi2{"/dev/ttyS2", "uart", "port2", 115200, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0};
+  EXPECT_TRUE(mux.register_port(pi1, &u1));
+  EXPECT_TRUE(mux.register_port(pi2, &u2));
+  ControlRpc rpc(&cfg, &mux, nullptr);
+  LoginRateLimiter rl;
+
+  // One whole session: signs in, types `keys`, quits, and returns all the text it got.
+  auto session = [&](const std::string& user, const std::string& pw, const std::string& keys, bool has_screen) {
+    SshServerDeps deps{&cfg, &mux, nullptr, &rpc, &rl, nullptr};
+    deps.has_screen = has_screen;
+    SshServer ssh(deps);
+    EXPECT_TRUE(ssh.start("127.0.0.1", 0));
+    ssh_test_wire::Session cli;
+    EXPECT_TRUE(cli.connect_and_kex(ssh.bound_port()));
+    EXPECT_TRUE(cli.auth_password(user, pw));
+    std::vector<uint8_t> pkt, open = {90}, shell = {98}, in = {94};
+    ssh_test_wire::put_str(open, "session");
+    for (uint32_t v : {9u, 65536u, 4096u}) ssh_test_wire::put_u32(open, v);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, open));
+    EXPECT_TRUE(ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt) && pkt[0] == 91);
+    ssh_test_wire::put_u32(shell, 0);
+    ssh_test_wire::put_str(shell, "shell");
+    shell.push_back(1);
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, shell));
+    ssh_test_wire::put_u32(in, 0);
+    ssh_test_wire::put_str(in, keys + "\x1dq");
+    EXPECT_TRUE(ssh_test_wire::send_enc_pkt(cli.fd, cli.c2s_key, cli.c_seq, in));
+    std::string text;
+    while (ssh_test_wire::recv_enc_pkt(cli.fd, cli.s2c_key, cli.s_seq, pkt) && pkt[0] != 97) {
+      if (pkt[0] == 94 && pkt.size() >= 9) text.append(reinterpret_cast<const char*>(pkt.data() + 9), ssh_test_wire::rd_u32(pkt.data() + 5));
+    }
+    cli.close_fd();
+    ssh.stop();
+    return text;
+  };
+  auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+  auto owner = [&](const std::string& keys, bool has_screen = true) { return session("admin", "AdminPass123!", keys, has_screen); };
+
+  // The welcome lines name the ports and the keys. The first two lines stay as other programs know them.
+  std::string t = owner("");
+  EXPECT_TRUE(has(t, "=== WLAN Commander Console (") && has(t, "Attached: /dev/ttyS1 | Role: admin | Ctrl-] menu ("));
+  EXPECT_TRUE(has(t, "[1] /dev/ttyS1 9600 (this one)  [2] /dev/ttyS2 115200\r\n"));
+  EXPECT_TRUE(has(t, "To switch the port, press Ctrl-] and then its number."));
+  EXPECT_TRUE(has(owner("\x1d" "2"), "[Switched to /dev/ttyS2]"));
+  EXPECT_TRUE(has(owner("\x1d" "7"), "[There is no port 7]"));
+
+  // Only the owner, and only on a board with a screen.
+  EXPECT_TRUE(!has(owner("\x1d" "v", false), "Screen lock"));
+  t = session("smarthands", "HandsPin99", "\x1d" "v" "2", true);
+  EXPECT_TRUE(!has(t, "Screen lock"));
+  EXPECT_EQ(cfg.active().screen_lock, std::string(""));
+
+  EXPECT_TRUE(mux.set_port_params("/dev/ttyS1", 19200));
+  const std::string typed_before = u1.tx_captured();
+  t = owner("\x1d" "v" "2");
+  EXPECT_TRUE(has(t, "[v] Screen lock: no PIN set yet") && has(t, "[Screen lock: none]"));
+  EXPECT_EQ(cfg.active().screen_lock, std::string("none"));
+  EXPECT_TRUE(!cfg.has_pending_confirm());
+  SerialPortInfo info;
+  EXPECT_TRUE(mux.get_port_info("/dev/ttyS1", info) && info.baud == 19200);  // a speed set for now stays
+
+  // The PIN: not shown, asked twice, 4 to 8 digits. Everything else leaves the setting as it is.
+  t = owner("\x1d" "v" "1" "2580\r" "2580\r");
+  EXPECT_TRUE(has(t, "[Screen lock: with PIN]") && has(t, "****") && !has(t, "2580"));
+  EXPECT_TRUE(cfg.verify_screen_pin("2580"));
+  EXPECT_TRUE(has(owner("\x1d" "v" "1" "1111\r" "1112\r"), "the two PINs are not the same"));
+  EXPECT_TRUE(has(owner("\x1d" "v" "1" "123\r"), "a PIN has 4 to 8 digits"));
+  EXPECT_TRUE(has(owner("\x1d" "v" "1" "12\x1b"), "[Not changed]"));
+  EXPECT_TRUE(has(owner("\x1d" "v" "x"), "[Not changed]"));
+  EXPECT_TRUE(cfg.verify_screen_pin("2580") && cfg.active().screen_lock == "pin");
+  t = owner("\x1d" "v" "1" "99\x7f" "876\r" "9876\r");  // a digit taken back
+  EXPECT_TRUE(cfg.verify_screen_pin("9876"));
+  EXPECT_EQ(u1.tx_captured(), typed_before);  // none of it went to the equipment
+
+  // A change on trial is not overwritten.
+  std::string tok;
+  bool reboot = false;
+  JsonValue change = JsonValue::make_object();
+  change.set("hostname", JsonValue::make_string("rack-7"));
+  EXPECT_TRUE(cfg.stage_config(change, monotonic_ms(), tok, reboot, err));
+  EXPECT_TRUE(has(owner("\x1d" "v" "2"), "another change is waiting to be kept"));
+  EXPECT_TRUE(cfg.confirm_config(tok, err));
+  EXPECT_TRUE(has(owner("\x1d" "v" "2"), "[Screen lock: none]"));
+
+  ConfigStore again(&kv, nullptr);  // kept over a restart, together with the other change
+  EXPECT_TRUE(again.load(30));
+  EXPECT_EQ(again.active().screen_lock, std::string("none"));
+  EXPECT_EQ(again.active().hostname, std::string("rack-7"));
+}
+
 void test_multitask_lock_hierarchy_and_concurrency() {
   std::cout << "[TEST] Multi-task FlightRecorder / LoginRateLimiter / ConfigStore synchronization & lock hierarchy..." << std::endl;
   crypto_init();
@@ -2193,11 +2302,10 @@ void test_full_log_starts_over_without_overwriting() {
   EXPECT_EQ(storage.shredded, 2);
 }
 
-void test_live_view_is_locked_by_default() {
+void test_screen_is_locked_by_default() {
   MemoryKvBackend kv;
   ConfigStore cfg(&kv, nullptr);
   EXPECT_TRUE(cfg.load(0));
-  EXPECT_EQ(cfg.active().live_view_mode(), std::string("open"));  // not set up: nobody could sign in yet
 
   JsonValue setup = JsonValue::make_object();
   setup.set("admin_password", JsonValue::make_string("example-password"));
@@ -2205,7 +2313,7 @@ void test_live_view_is_locked_by_default() {
   std::string err, tok;
   bool reboot = false;
   EXPECT_TRUE(cfg.provision(setup, err));
-  EXPECT_EQ(cfg.active().live_view_mode(), std::string("off"));
+  EXPECT_EQ(cfg.active().screen_lock, std::string(""));  // never chosen: the screen stays locked
 
   auto send = [&](const std::string& cmd, const std::string& config, bool signed_in, uint64_t now) {
     ControlRpc rpc(&cfg, nullptr, nullptr);
@@ -2219,38 +2327,90 @@ void test_live_view_is_locked_by_default() {
     EXPECT_TRUE(JsonValue::parse(rpc.handle_json("{\"cmd\":\"" + cmd + "\",\"config\":" + config + "}", ctx), resp));
     return resp;
   };
-  // Changing it needs a sign-in, and the PIN mode needs a PIN.
-  EXPECT_EQ(send("stage_config", "{\"live_view\":\"open\"}", false, 10).get_string("error"), std::string("live_view_needs_sign_in"));
-  EXPECT_EQ(send("provision", "{\"live_view\":\"open\"}", false, 10).get_string("error"), std::string("live_view_needs_sign_in"));
-  EXPECT_EQ(send("stage_config", "{\"live_view\":\"pin\"}", true, 10).get_string("error"), std::string("live_view_pin_missing"));
-  EXPECT_EQ(send("stage_config", "{\"live_view\":\"pin\",\"live_view_pin\":\"12a4\"}", true, 10).get_string("error"),
-            std::string("live_view_pin_4_to_8_digits"));
-  EXPECT_EQ(send("stage_config", "{\"live_view_pin_hash\":\"x\"}", true, 10).get_string("error"), std::string("internal_field_not_patchable"));
-  EXPECT_EQ(cfg.active().live_view_mode(), std::string("off"));
+  auto lock_now = [&]() {
+    JsonValue r = send("info", "{}", true, 5);
+    return r.get("config")->get_string("screen_lock") + (r.get("config")->get_bool("screen_pin_set") ? "+pin" : "");
+  };
+  EXPECT_EQ(lock_now(), std::string("unset"));
+  // Changing it needs a sign-in, also with BOOT and a cable, also under its old names.
+  for (const char* patch : {"{\"screen_lock\":\"none\"}", "{\"screen_pin\":\"2580\"}", "{\"live_view\":\"open\"}", "{\"live_view_pin\":\"2580\"}"}) {
+    for (const char* cmd : {"stage_config", "provision"}) {
+      EXPECT_EQ(send(cmd, patch, false, 10).get_string("error"), std::string("screen_lock_needs_sign_in"));
+    }
+  }
+  EXPECT_EQ(send("stage_config", "{\"screen_lock\":\"pin\"}", true, 10).get_string("error"), std::string("screen_pin_missing"));
+  EXPECT_EQ(send("stage_config", "{\"screen_lock\":\"unset\"}", true, 10).get_string("error"), std::string("invalid_screen_lock"));
+  EXPECT_EQ(send("stage_config", "{\"screen_lock\":\"\"}", true, 10).get_string("error"), std::string("invalid_screen_lock"));
+  for (const char* pin : {"\"\"", "\"123\"", "\"123456789\"", "\"12a4\"", "\" 2580\"", "2580", "null"}) {
+    EXPECT_EQ(send("stage_config", std::string("{\"screen_lock\":\"pin\",\"screen_pin\":") + pin + "}", true, 10).get_string("error"),
+              std::string("screen_pin_4_to_8_digits"));
+  }
+  for (const char* hash : {"screen_pin_hash", "live_view_pin_hash"}) {
+    EXPECT_EQ(send("stage_config", std::string("{\"") + hash + "\":\"x\"}", true, 10).get_string("error"), std::string("internal_field_not_patchable"));
+  }
+  EXPECT_EQ(lock_now(), std::string("unset"));
 
-  JsonValue ok = send("stage_config", "{\"live_view\":\"pin\",\"live_view_pin\":\"2580\"}", true, 20);
-  EXPECT_TRUE(ok.get_bool("ok"));
-  EXPECT_TRUE(cfg.confirm_config(ok.get_string("confirm_token"), err));
-  EXPECT_TRUE(cfg.verify_live_view_pin("2580"));
-  EXPECT_TRUE(!cfg.verify_live_view_pin("2581"));
-  EXPECT_TRUE(!cfg.verify_live_view_pin(""));
+  auto change = [&](const std::string& patch) {
+    JsonValue ok = send("stage_config", patch, true, 20);
+    EXPECT_TRUE(ok.get_bool("ok"));
+    EXPECT_TRUE(cfg.confirm_config(ok.get_string("confirm_token"), err));
+  };
+  change("{\"live_view\":\"open\"}");  // an app from before the lock: accepted, opens nothing
+  EXPECT_EQ(lock_now(), std::string("unset"));
+  change("{\"screen_pin\":\"2580\"}");  // a PIN alone switches the lock on
+  EXPECT_EQ(lock_now(), std::string("pin+pin"));
+  EXPECT_TRUE(cfg.verify_screen_pin("2580") && !cfg.verify_screen_pin("2581") && !cfg.verify_screen_pin(""));
+  change("{\"live_view\":\"open\"}");
+  EXPECT_EQ(lock_now(), std::string("pin+pin"));
 
   ConfigStore again(&kv, nullptr);  // kept over a restart; neither PIN nor hash is ever sent out
   EXPECT_TRUE(again.load(30));
-  EXPECT_EQ(again.active().live_view_mode(), std::string("pin"));
-  EXPECT_TRUE(again.verify_live_view_pin("2580"));
+  EXPECT_TRUE(again.active().screen_lock == "pin" && again.verify_screen_pin("2580"));
   const std::string info = send("info", "{}", true, 40).dump();
-  EXPECT_TRUE(info.find("\"live_view\":\"pin\"") != std::string::npos);
-  EXPECT_TRUE(info.find("live_view_pin_hash") == std::string::npos && info.find("2580") == std::string::npos);
+  EXPECT_TRUE(info.find("\"live_view\":\"pin\"") != std::string::npos && info.find("\"live_view_pin_set\":true") != std::string::npos);
+  EXPECT_TRUE(info.find("pin_hash") == std::string::npos && info.find("2580") == std::string::npos);
+
+  // Settings of the first firmware with a PIN: that PIN becomes the PIN of the screen, whatever "live_view" was.
+  const std::string now_kept = again.active().to_json(false).dump();
+  for (const char* mode : {"pin", "off", "open"}) {
+    JsonValue old;
+    EXPECT_TRUE(JsonValue::parse(now_kept, old));
+    JsonValue was = JsonValue::make_object();
+    for (const auto& kv_pair : old.obj_val) {
+      if (kv_pair.first == "screen_pin_hash") was.set("live_view_pin_hash", kv_pair.second);
+      else if (kv_pair.first == "screen_lock") was.set("live_view", JsonValue::make_string(mode));
+      else was.set(kv_pair.first, kv_pair.second);
+    }
+    DeviceConfig c;
+    EXPECT_TRUE(c.apply_patch(was, err, true) && c.validate(err));
+    EXPECT_TRUE(c.screen_lock == "pin" && verify_password_pbkdf2("2580", c.screen_pin_hash));
+    was.set("live_view_pin_hash", JsonValue::make_string(""));  // and without a PIN: nothing was chosen
+    DeviceConfig none;
+    EXPECT_TRUE(none.apply_patch(was, err, true) && none.validate(err));
+    EXPECT_TRUE(none.screen_lock.empty() && none.provisioned);
+  }
+
+  change("{\"screen_lock\":\"none\"}");  // no lock is chosen on purpose, and the PIN is forgotten
+  EXPECT_EQ(lock_now(), std::string("none"));
+  EXPECT_TRUE(!cfg.verify_screen_pin("2580"));
+  EXPECT_EQ(send("stage_config", "{\"screen_lock\":\"pin\"}", true, 50).get_string("error"), std::string("screen_pin_missing"));
+
+  MemoryKvBackend fresh_kv;  // chosen during the setup
+  ConfigStore fresh(&fresh_kv, nullptr);
+  EXPECT_TRUE(fresh.load(0));
+  setup.set("screen_lock", JsonValue::make_string("pin"));
+  setup.set("screen_pin", JsonValue::make_string("13579"));
+  EXPECT_TRUE(fresh.provision(setup, err));
+  EXPECT_TRUE(fresh.active().screen_lock == "pin" && fresh.verify_screen_pin("13579"));
   (void)tok;
   (void)reboot;
 }
 
-void test_live_view_pin_waits() {
+void test_screen_pin_waits() {
   uint32_t kept = 0;
   auto load = [&]() { return kept; };
   auto save = [&](uint32_t n) { kept = n; };
-  LiveViewLock lock;
+  ScreenLock lock;
   lock.begin(load, save, 0);
   for (int i = 0; i < 4; i++) {
     EXPECT_TRUE(lock.start_try(1000));
@@ -2265,11 +2425,11 @@ void test_live_view_pin_waits() {
   lock.finish_try(false, 31000);
   EXPECT_EQ(lock.wait_seconds(31000), 60U);
 
-  LiveViewLock restarted;  // the wait starts again, it does not vanish
+  ScreenLock restarted;  // the wait starts again, it does not vanish
   restarted.begin(load, save, 0);
   EXPECT_EQ(restarted.wait_seconds(0), 60U);
   EXPECT_TRUE(restarted.start_try(60000));
-  LiveViewLock pulled;  // plug pulled while a try was being checked: it counted
+  ScreenLock pulled;  // plug pulled while a try was being checked: it counted
   pulled.begin(load, save, 0);
   EXPECT_EQ(pulled.wait_seconds(0), 120U);
 
@@ -2280,7 +2440,7 @@ void test_live_view_pin_waits() {
   EXPECT_TRUE(!restarted.unlocked());
 
   kept = 4000000000U;  // never longer than an hour
-  LiveViewLock many;
+  ScreenLock many;
   many.begin(load, save, 0);
   EXPECT_EQ(many.wait_seconds(0), 3600U);
 }
@@ -2293,13 +2453,14 @@ int main() {
   test_provision_contract();
   test_boot_button_power_up_guard();
   test_live_view_terminal();
-  test_live_view_is_locked_by_default();
-  test_live_view_pin_waits();
+  test_screen_is_locked_by_default();
+  test_screen_pin_waits();
   test_full_log_starts_over_without_overwriting();
   test_serial_rx_backpressure_and_drop_counters();
   test_ssh_keepalive_userauth_bounds_and_framing();
   test_internal_config_fields_patch_boundary();
   test_rx_listener_is_finished_when_removed();
+  test_ssh_menu_ports_and_screen_lock();
   test_multitask_lock_hierarchy_and_concurrency();
   test_rate_limiter_eviction_and_ble_verify_reset();
   test_nvs_size_guard_preserves_existing_settings();

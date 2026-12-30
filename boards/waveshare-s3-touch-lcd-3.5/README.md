@@ -62,7 +62,14 @@ This needs `lvgl@9.5.0` in addition to the libraries of the [S3 console](../../f
 
 **Not tried:** Bluetooth with the app, SSH, Wi-Fi, a real serial cable or MAX3232, sound, the PWR button, turning the screen, updating over an older version.
 
-**Who can read the live view:** on a board that is set up it is off at first. The setting `live_view` is `off`, `pin` (4 to 8 digits) or `open`, and is changed after a sign-in, over SSH or Bluetooth with `stage_config`. The apps have no switch for it yet. It keeps people at the screen from reading along. It does not protect against somebody who can press BOOT and connect a cable: they can read the log on the board, or add a login key of their own. On a board that is not set up, anybody at the screen can read the last 400 lines of each serial port. The lines are gone after a restart; the log on the board stays.
+**Screen lock:** a board that is set up locks its screen. Locked, it shows only the board's name, whether it works, and Unlock. With the PIN (4 to 8 digits) everything works, also the live view of the serial ports. It locks when the screen goes dark, after a restart, with the Lock button, and when the PIN changes. The setup page asks for the PIN. The setting is `screen_lock` (`pin` or `none`) and `screen_pin`.
+
+- **No PIN set yet**, for example after an update: the screen stays locked. Sign in with SSH as the owner, press Ctrl-] and then v.
+- **PIN forgotten:** the same way.
+- **No lock** is possible, but you must choose it: anybody at the board can then change its settings and read its ports.
+- **What it does not stop:** somebody who can press BOOT and connect a cable can still take over the board: they can add a login key of their own and read the log.
+
+On a board that is not set up yet, the screen is open to everybody. It shows the last 400 lines of each serial port. The lines are gone after a restart; the log on the board stays.
 
 **Known problems:**
 

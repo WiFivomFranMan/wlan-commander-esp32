@@ -12,5 +12,5 @@ if [ ! -f "$obj/lvgl.a" ]; then
   (cd "$obj" && find "$lvgl/src" -name '*.c' -print0 | xargs -0 -P 4 -n 24 clang -c "${flags[@]}" && ar rcs lvgl.a ./*.o && rm -f ./*.o)
 fi
 clang++ -std=c++17 "${flags[@]}" -DCONFIG_IDF_TARGET_ESP32S3=1 -DWLC_BOARD_WAVESHARE_S3_TOUCH_LCD_35=1 -DSIM_W="$w" -DSIM_H="$h" \
-  -I"$here/stubs" -I"$fw" "$here/sim.cpp" "$fw/wlc_ui_live.cpp" "$fw/wlc_term.cpp" "$fw/wlc_live_lock.cpp" "$obj/lvgl.a" -o "$obj/sim"
+  -I"$here/stubs" -I"$fw" "$here/sim.cpp" "$fw/wlc_ui_live.cpp" "$fw/wlc_term.cpp" "$fw/wlc_screen_lock.cpp" "$obj/lvgl.a" -o "$obj/sim"
 "$obj/sim" "$out"

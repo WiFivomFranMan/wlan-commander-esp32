@@ -159,7 +159,8 @@ void update_ui(uint64_t now_ms) {
   snap.ssh_port = c.ssh_port;
   snap.usb_connected = g_usb_s3.ncm_link_up();
   snap.fw_version = WLC_FW_VERSION;
-  snap.live_view = c.live_view_mode();
+  snap.screen_lock = c.screen_lock;
+  snap.screen_lock_stamp = std::hash<std::string>{}(c.screen_lock + c.screen_pin_hash);
   for (const auto& p : g_mux.list_ports()) {
     ui::PortRow row;
     row.path = p.path;
@@ -482,6 +483,7 @@ void setup() {
       },
       []() { return g_wireless.mesh_peer_count(); },
       []() { return g_wireless.network_summary(); },
+      WLC_HAS_UI == 1,
   });
 
   g_ssh.set_deps({
@@ -491,6 +493,8 @@ void setup() {
       &g_rpc,
       &g_rate_limiter,
       [](uint32_t ms) { find_me(ms); },
+      SshServerDeps{}.userauth_timeout_ms,
+      WLC_HAS_UI == 1,
   });
 
 #if WLC_TARGET_S3
@@ -519,7 +523,7 @@ void setup() {
       ui_rollback,
       ui_port_live,
       []() { g_pending_reboot_at_ms = monotonic_ms() + 800; },
-      [](const std::string& pin) { return g_cfg.verify_live_view_pin(pin); },
+      [](const std::string& pin) { return g_cfg.verify_screen_pin(pin); },
 #endif
   });
   heap_log("screen", true);

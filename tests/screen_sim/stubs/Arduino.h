@@ -20,5 +20,11 @@ inline size_t heap_caps_get_free_size(int) { return 80000; }
 inline size_t heap_caps_get_largest_free_block(int) { return 30000; }
 typedef int BaseType_t;
 enum { pdPASS = 1 };
-inline int xTaskCreate(void (*fn)(void*), const char*, int, void* arg, int, void*) { fn(arg); return pdPASS; }
+// A task runs at once, or later when a check wants to do something in between.
+struct SimTask { bool later = false; void (*fn)(void*) = nullptr; void* arg = nullptr; };
+inline SimTask g_sim_task;
+inline int xTaskCreate(void (*fn)(void*), const char*, int, void* arg, int, void*) {
+  if (g_sim_task.later) { g_sim_task.fn = fn; g_sim_task.arg = arg; } else fn(arg);
+  return pdPASS;
+}
 inline void vTaskDelete(void*) {}

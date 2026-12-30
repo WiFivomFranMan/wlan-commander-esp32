@@ -38,6 +38,7 @@ struct RpcSideEffects {
   std::function<void()> on_config_applied;
   std::function<size_t()> get_mesh_peer_count;
   std::function<std::string()> get_network_summary;
+  bool has_screen = false;  // info says so, and the setup page asks about the live view
 };
 
 class ControlRpc {

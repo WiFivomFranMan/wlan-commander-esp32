@@ -368,6 +368,9 @@ class SshSessionRunner {
   Mode mode_ = Mode::Idle;
   std::string active_port_;
   bool shell_menu_armed_ = false;
+  enum class LockStep { None, Choice, Pin, PinAgain };
+  LockStep lock_step_ = LockStep::None;
+  std::string screen_pin_, screen_pin_again_;
   int serial_listener_id_ = -1;
   std::mutex serial_rx_mu_;
   std::string serial_rx_pending_;
@@ -1160,8 +1163,95 @@ class SshSessionRunner {
     // be anything. Keep it, on every board (tests/host_console_tests checks it).
     std::string out = "\r\n=== WLAN Commander Console (" + std::string(WLC_PRODUCT_NAME) + ") ===\r\n";
     out += "Attached: " + active_port_ + " | Role: " + authed_role_ +
-           " | Ctrl-] menu (b=Break, l=Log, i=LED, 1..9=Port, q=Quit)\r\n\r\n";
-    send_channel_str(out);
+           " | Ctrl-] menu (b=Break, l=Log, i=LED, 1..9=Port, q=Quit)\r\n";
+    const auto ports = deps_.mux ? deps_.mux->list_ports() : std::vector<SerialPortInfo>{};
+    if (ports.size() > 1) {
+      out += "Ports:";
+      for (size_t i = 0; i < ports.size() && i < 9; ++i) {
+        out += "  [" + std::to_string(i + 1) + "] " + ports[i].path + " " + std::to_string(ports[i].baud) +
+               (ports[i].path == active_port_ ? " (this one)" : ports[i].online ? "" : " (offline)");
+      }
+      out += "\r\nTo switch the port, press Ctrl-] and then its number.\r\n";
+    }
+    send_channel_str(out + "\r\n");
+  }
+
+  // ----- The lock of the board's screen -----
+  bool may_set_screen_lock() const { return deps_.has_screen && deps_.cfg && authed_role_ == "admin"; }
+
+  std::string screen_lock_words() const {
+    const std::string mode = deps_.cfg->active().screen_lock;
+    return mode == "none" ? "none" : mode == "pin" ? "with PIN" : "no PIN set yet";
+  }
+
+  void end_lock_step() {
+    lock_step_ = LockStep::None;
+    for (std::string* p : {&screen_pin_, &screen_pin_again_}) {
+      if (!p->empty()) secure_zero(&(*p)[0], p->size());
+      p->clear();
+    }
+  }
+
+  void set_screen_lock(const std::string& mode) {
+    std::string err;
+    const bool ok = deps_.cfg->set_screen_lock(mode, screen_pin_, err);
+    end_lock_step();
+    if (ok) {
+      send_channel_str("\r\n[Screen lock: " + screen_lock_words() + "]\r\n");
+    } else if (err == "change_waits_for_keep") {
+      send_channel_str("\r\n[Not changed: another change is waiting to be kept. Try again in 90 seconds.]\r\n");
+    } else {
+      send_channel_str("\r\n[Not changed: " + err + "]\r\n");
+    }
+  }
+
+  void ask_screen_lock() {
+    lock_step_ = LockStep::Choice;
+    send_channel_str("\r\n--- Screen lock, now: " + screen_lock_words() + " ---\r\n"
+                     "  [1] New PIN, 4 to 8 digits\r\n"
+                     "  [2] No lock: anybody at the screen can change the board and read its ports\r\n"
+                     "  Any other key: leave it as it is\r\n> ");
+  }
+
+  void screen_lock_key(unsigned char c) {
+    if (lock_step_ == LockStep::Choice) {
+      if (c == '2') {
+        set_screen_lock("none");
+      } else if (c == '1') {
+        lock_step_ = LockStep::Pin;
+        send_channel_str("\r\nNew PIN, then Enter: ");
+      } else {
+        end_lock_step();
+        send_channel_str("\r\n[Not changed]\r\n");
+      }
+      return;
+    }
+    std::string& pin = lock_step_ == LockStep::Pin ? screen_pin_ : screen_pin_again_;
+    if (c >= '0' && c <= '9') {
+      if (pin.size() < 8) {
+        pin.push_back(static_cast<char>(c));
+        send_channel_str("*");
+      }
+    } else if (c == 0x7F || c == 0x08) {
+      if (!pin.empty()) {
+        pin.pop_back();
+        send_channel_str("\b \b");
+      }
+    } else if (c != '\r' && c != '\n') {
+      end_lock_step();
+      send_channel_str("\r\n[Not changed]\r\n");
+    } else if (pin.size() < 4) {
+      end_lock_step();
+      send_channel_str("\r\n[Not changed: a PIN has 4 to 8 digits]\r\n");
+    } else if (lock_step_ == LockStep::Pin) {
+      lock_step_ = LockStep::PinAgain;
+      send_channel_str("\r\nOnce more: ");
+    } else if (screen_pin_ != screen_pin_again_) {
+      end_lock_step();
+      send_channel_str("\r\n[Not changed: the two PINs are not the same]\r\n");
+    } else {
+      set_screen_lock("pin");
+    }
   }
 
   void send_shell_menu() {
@@ -1174,12 +1264,17 @@ class SshSessionRunner {
                (ports[i].online ? "" : ", offline") + ")\r\n";
       }
     }
+    if (may_set_screen_lock()) out += "  [v] Screen lock: " + screen_lock_words() + "\r\n";
     out += "  [b] Send 250ms BREAK | [l] Tail Flight Log | [i] Identify LED | [q] Quit | [Ctrl-]] Send 0x1D\r\n> ";
     send_channel_str(out);
   }
 
   void handle_shell_input(const std::string& data) {
     for (unsigned char uc : data) {
+      if (lock_step_ != LockStep::None) {
+        screen_lock_key(uc);
+        continue;
+      }
       if (shell_menu_armed_) {
         shell_menu_armed_ = false;
         if (uc == 0x1D) {
@@ -1208,12 +1303,18 @@ class SshSessionRunner {
           send_channel_str("\r\n[Locator LED blink 10s]\r\n");
           continue;
         }
+        if ((uc == 'v' || uc == 'V') && may_set_screen_lock()) {
+          ask_screen_lock();
+          continue;
+        }
         if (uc >= '1' && uc <= '9' && deps_.mux) {
           size_t idx = static_cast<size_t>(uc - '1');
           auto ports = deps_.mux->list_ports();
           if (idx < ports.size()) {
             attach_serial_listener(ports[idx].path);
             send_channel_str("\r\n[Switched to " + active_port_ + "]\r\n");
+          } else {
+            send_channel_str("\r\n[There is no port " + std::string(1, static_cast<char>(uc)) + "]\r\n");
           }
           continue;
         }
