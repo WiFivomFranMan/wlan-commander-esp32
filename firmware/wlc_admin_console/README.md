@@ -70,7 +70,7 @@ Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [bo
 
 ## The menu in an SSH session
 
-Press **Ctrl-]**, then one key:
+Press **Ctrl-]**, then one key. The item `v`, and the names of the ports in the welcome lines, are in this source but not in `2026.12.19+dev0006` yet.
 
 | Key | What it does |
 |---|---|
