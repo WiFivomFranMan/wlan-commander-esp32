@@ -1265,7 +1265,7 @@ class SshSessionRunner {
       }
     }
     if (may_set_screen_lock()) out += "  [v] Screen lock: " + screen_lock_words() + "\r\n";
-    out += "  [b] Send 250ms BREAK | [l] Tail Flight Log | [i] Identify LED | [q] Quit | [Ctrl-]] Send 0x1D\r\n> ";
+    out += std::string("  [b] Send 250ms BREAK | ") + (authed_role_ == "admin" ? "[l] Tail Flight Log | " : "") + "[i] Identify LED | [q] Quit | [Ctrl-]] Send 0x1D\r\n> ";
     send_channel_str(out);
   }
 
@@ -1292,7 +1292,7 @@ class SshSessionRunner {
           send_channel_str(ok ? "\r\n[Sent 250ms BREAK]\r\n" : "\r\n[BREAK failed]\r\n");
           continue;
         }
-        if (uc == 'l' || uc == 'L') {
+        if ((uc == 'l' || uc == 'L') && authed_role_ == "admin") {
           if (deps_.flight_log) deps_.flight_log->flush();
           std::string tail = deps_.flight_log ? deps_.flight_log->read_tail(4096) : "";
           send_channel_str("\r\n--- Flight Recorder Tail ---\r\n" + tail + "\r\n----------------------------\r\n");

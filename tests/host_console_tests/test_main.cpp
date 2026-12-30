@@ -14,6 +14,7 @@
 #include "wlc_platform.h"
 #include "wlc_serial_mux.h"
 #include "wlc_screen_lock.h"
+#include "wlc_web_api.h"
 #include "wlc_ssh_server.h"
 #include "wlc_term.h"
 
@@ -1824,6 +1825,219 @@ void test_ssh_menu_ports_and_screen_lock() {
   EXPECT_EQ(again.active().hostname, std::string("rack-7"));
 }
 
+void test_web_page() {
+  std::cout << "[TEST] Web page: sign-in, sessions, rights, settings, and text between ports and pages..." << std::endl;
+  MemoryKvBackend kv;
+  ConfigStore cfg(&kv, nullptr);
+  EXPECT_TRUE(cfg.load(100));
+  std::string err;
+  JsonValue p = JsonValue::make_object();
+  p.set("security_tier", JsonValue::make_string("gobag_rescue"));
+  p.set("admin_password", JsonValue::make_string("AdminPass123!"));
+  p.set("smarthands_enabled", JsonValue::make_bool(true));
+  p.set("smarthands_password", JsonValue::make_string("HandsPin99"));
+  EXPECT_TRUE(cfg.provision(p, err));
+  SerialMux mux(nullptr);
+  MockSerialPort u1, u2;
+  EXPECT_TRUE(mux.register_port({"/dev/ttyS1", "uart", "port1", 9600, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0}, &u1));
+  EXPECT_TRUE(mux.register_port({"/dev/ttyUSB0", "usb_vcp", "cable", 115200, 8, 'N', 1, false, false, 0, true, 0, 0, 0, 0}, &u2));
+  FlightRecorder log(nullptr);
+  ControlRpc rpc(&cfg, &mux, &log);
+  LoginRateLimiter rl;
+  int renamed = 0, restarted = 0;
+  WebApi web;
+  WebApiDeps d;
+  d.cfg = &cfg; d.mux = &mux; d.rpc = &rpc; d.rate_limiter = &rl; d.has_screen = true;
+  d.on_renamed = [&]() { renamed++; };
+  d.restart = [&]() { restarted++; };
+  web.begin(std::move(d));
+  web.set_certificate("ab12");
+  mux.add_rx_listener([&](const std::string& port, const uint8_t* data, size_t len) { web.on_serial(port, data, len); });
+
+  uint64_t now = 1000;
+  struct Browser { std::string cookie, csrf, peer = "192.0.2.1", origin = "https://192.0.2.9"; };
+  auto call = [&](Browser& b, bool post, const std::string& path, const std::string& body = "") {
+    WebRequest q;
+    q.post = post; q.cookie = "theme=dark; " + b.cookie; q.csrf = b.csrf; q.origin = b.origin; q.host = "192.0.2.9"; q.body = body; q.peer = b.peer;
+    const size_t mark = path.find('?');
+    q.path = path.substr(0, mark);
+    if (mark != std::string::npos) q.query = path.substr(mark + 1);
+    return web.handle(q, now);
+  };
+  auto sign_in = [&](const std::string& user, const std::string& pw) {
+    Browser b;
+    WebReply r = call(b, true, "/api/login", "{\"username\":\"" + user + "\",\"password\":\"" + pw + "\"}");
+    EXPECT_EQ(r.status, 200);
+    EXPECT_TRUE(r.set_cookie.find("; Secure; HttpOnly; SameSite=Strict") != std::string::npos);
+    b.cookie = r.set_cookie.substr(0, r.set_cookie.find(';'));
+    JsonValue j;
+    EXPECT_TRUE(JsonValue::parse(r.body, j));
+    b.csrf = j.get_string("csrf");
+    return b;
+  };
+  auto field = [](const WebReply& r, const std::string& name) { JsonValue j; EXPECT_TRUE(JsonValue::parse(r.body, j)); return j.get_string(name); };
+
+  // Without a sign-in only the name is told.
+  Browser stranger;
+  EXPECT_EQ(call(stranger, false, "/api/hello").status, 200);
+  for (const char* path : {"/api/state", "/api/rx", "/api/anything"}) EXPECT_EQ(call(stranger, false, path).status, 401);
+  for (const char* path : {"/api/ctl", "/api/port", "/api/settings", "/api/restart", "/api/link", "/api/tx", "/api/logout"}) {
+    EXPECT_EQ(call(stranger, true, path, "{\"cmd\":\"info\"}").status, 401);
+  }
+  EXPECT_EQ(call(stranger, true, "/api/login", "{\"username\":\"admin\",\"password\":\"wrong\"}").status, 401);
+  EXPECT_EQ(call(stranger, true, "/api/login", "nonsense").status, 400);
+  EXPECT_EQ(call(stranger, true, "/api/login", std::string(5000, 'x')).status, 413);
+
+  Browser owner = sign_in("admin", "AdminPass123!"), helper = sign_in("smarthands", "HandsPin99");
+  JsonValue state;
+  EXPECT_TRUE(JsonValue::parse(call(owner, false, "/api/state").body, state));
+  EXPECT_EQ(state.get("ports")->arr_val.size(), static_cast<size_t>(2));
+  const JsonValue one = state.get("ports")->arr_val[0], two = state.get("ports")->arr_val[1];
+  EXPECT_EQ(one.get_string("label"), std::string("Port 1"));
+  EXPECT_EQ(two.get_string("label"), std::string("USB 1"));
+  EXPECT_TRUE(one.get_int("baud") == 9600 && two.get_int("baud") == 115200);  // the real speed of each port
+  EXPECT_EQ(state.get("settings")->get_string("screen_lock"), std::string("unset"));
+  EXPECT_EQ(state.get("settings")->get_string("certificate"), std::string("ab12"));
+  EXPECT_TRUE(call(helper, false, "/api/state").body.find("settings") == std::string::npos);
+
+  // A foreign page, or one without the page's own key, gets nothing done.
+  Browser foreign = owner;
+  foreign.origin = "https://example.org";
+  EXPECT_EQ(call(foreign, true, "/api/restart", "{}").status, 403);
+  EXPECT_EQ(call(foreign, false, "/api/state").status, 403);
+  foreign.origin = "http://192.0.2.9";
+  EXPECT_EQ(call(foreign, true, "/api/login", "{\"username\":\"admin\",\"password\":\"AdminPass123!\"}").status, 403);
+  Browser no_key = owner;
+  no_key.csrf = "";
+  EXPECT_EQ(call(no_key, true, "/api/restart", "{}").status, 401);
+  no_key.csrf = helper.csrf;
+  EXPECT_EQ(call(no_key, true, "/api/restart", "{}").status, 401);
+
+  // A helper uses the ports and nothing else.
+  EXPECT_EQ(field(call(helper, true, "/api/port", "{\"port\":\"/dev/ttyS1\",\"baud\":19200}"), "port"), std::string("/dev/ttyS1"));
+  EXPECT_EQ(call(helper, true, "/api/port", "{\"port\":\"/dev/ttyS1\",\"baud\":38400,\"keep\":true}").status, 403);
+  EXPECT_EQ(call(helper, true, "/api/settings", "{\"screen_lock\":\"none\"}").status, 403);
+  EXPECT_EQ(call(helper, true, "/api/restart", "{}").status, 403);
+  EXPECT_EQ(field(call(helper, true, "/api/ctl", "{\"cmd\":\"flight_log\"}"), "error"), std::string("admin_required"));
+  EXPECT_EQ(call(owner, true, "/api/ctl", "{\"cmd\":\"stage_config\",\"config\":{}}").status, 400);  // not over this way
+  EXPECT_TRUE(call(owner, true, "/api/ctl", "{\"cmd\":\"flight_log\"}").body.find("\"ok\":true") != std::string::npos);
+
+  // Settings are kept at once and leave the speeds in use alone.
+  EXPECT_EQ(call(owner, true, "/api/settings", "{\"screen_lock\":\"pin\",\"screen_pin\":\"2580\"}").status, 200);
+  EXPECT_TRUE(cfg.verify_screen_pin("2580") && !cfg.has_pending_confirm());
+  EXPECT_EQ(call(owner, true, "/api/settings", "{\"hostname\":\"rack-7\"}").status, 200);
+  EXPECT_TRUE(renamed == 1 && cfg.active().hostname == "rack-7");
+  EXPECT_EQ(field(call(owner, true, "/api/settings", "{\"deployment_mode\":\"lan_oob\"}"), "error"), std::string("setting_not_offered_here"));
+  EXPECT_EQ(field(call(owner, true, "/api/settings", "{\"admin_pw_hash\":\"x\"}"), "error"), std::string("setting_not_offered_here"));
+  SerialPortInfo info;
+  EXPECT_TRUE(mux.get_port_info("/dev/ttyS1", info) && info.baud == 19200);
+  EXPECT_EQ(call(owner, true, "/api/port", "{\"port\":\"/dev/ttyS1\",\"baud\":57600,\"keep\":true}").status, 200);
+  EXPECT_TRUE(mux.get_port_info("/dev/ttyS1", info) && info.baud == 57600 && cfg.active().ports.at("/dev/ttyS1").baud == 57600);
+  EXPECT_EQ(field(call(owner, true, "/api/port", "{\"port\":\"/dev/ttyS9\",\"baud\":9600,\"keep\":true}"), "error"), std::string("unknown_port"));
+  EXPECT_EQ(call(owner, true, "/api/restart", "{}").status, 200);
+  EXPECT_EQ(restarted, 1);
+
+  // Text. A page gets pieces: number, length, text.
+  auto pieces = [](const std::string& s) {
+    std::map<int, std::string> out;
+    for (size_t i = 0; i + 3 <= s.size();) {
+      const size_t n = static_cast<uint8_t>(s[i + 1]) << 8 | static_cast<uint8_t>(s[i + 2]);
+      out[static_cast<uint8_t>(s[i])] += s.substr(i + 3, n);
+      i += 3 + n;
+    }
+    return out;
+  };
+  auto page = [&](Browser& b) { return web.attach_link(field(call(b, true, "/api/link", "{}"), "k"), now); };
+  EXPECT_TRUE(web.attach_link("", now) == 0 && web.attach_link("123456789012345678901234", now) == 0);
+  const uint32_t link = page(owner), link2 = page(helper);
+  EXPECT_TRUE(link && link2 && link != link2);
+  {  // a key is good for one connection
+    const std::string key = field(call(owner, true, "/api/link", "{}"), "k");
+    const uint32_t third = web.attach_link(key, now);
+    EXPECT_TRUE(third && !web.attach_link(key, now));
+    EXPECT_EQ(call(owner, false, "/api/rx?k=" + key).status, 404);
+    web.close_link(third);
+  }
+  const uint8_t n1 = static_cast<uint8_t>(one.get_int("id")), n2 = static_cast<uint8_t>(two.get_int("id"));
+  auto rx = [&](const char* port, const std::string& t) { mux.ingest_rx(port, reinterpret_cast<const uint8_t*>(t.data()), t.size()); };
+  rx("/dev/ttyS1", "hello ");
+  rx("/dev/ttyUSB0", "other");
+  rx("/dev/ttyS1", std::string("w\0rld", 5));
+  EXPECT_TRUE(web.output_waiting());
+  std::map<int, std::string> got = pieces(web.link_output(link, 8192));
+  EXPECT_TRUE(got[n1] == std::string("hello w\0rld", 11) && got[n2] == "other");
+  EXPECT_TRUE(web.link_output(link, 8192).empty());
+  got = pieces(web.link_output(link2, 8192));
+  EXPECT_EQ(got[n1].size(), static_cast<size_t>(11));  // each page gets everything
+  const std::string typed = std::string(1, static_cast<char>(n2)) + "show\r";
+  web.link_input(link, reinterpret_cast<const uint8_t*>(typed.data()), typed.size(), now);
+  EXPECT_TRUE(u2.tx_captured() == "show\r" && u1.tx_captured().empty());
+  const std::string nowhere = std::string(1, '\x40') + "x";
+  web.link_input(link, reinterpret_cast<const uint8_t*>(nowhere.data()), nowhere.size(), now);
+  web.link_input(999, reinterpret_cast<const uint8_t*>(typed.data()), typed.size(), now);
+  EXPECT_EQ(u2.tx_captured(), std::string("show\r"));
+
+  // A page that is slow loses text, is told so, and gets whole pieces.
+  std::string sent;
+  for (int i = 0; i < 100; i++) { const std::string part(1000, static_cast<char>('a' + i % 26)); rx("/dev/ttyS1", part); sent += part; }
+  std::string all, part;
+  while (!(part = web.link_output(link, 8192)).empty()) { EXPECT_TRUE(part.size() <= 8192); all += pieces(part)[n1]; }
+  EXPECT_TRUE(all.size() >= 60000 && sent.compare(0, all.size(), all) == 0);
+  rx("/dev/ttyS1", "again");
+  EXPECT_EQ(pieces(web.link_output(link, 8192))[n1], std::string("\r\n[Some text is missing here]\r\nagain"));
+
+  // The way without a WebSocket.
+  const std::string k = field(call(owner, true, "/api/link", "{}"), "k");
+  EXPECT_EQ(k.size(), static_cast<size_t>(24));
+  EXPECT_EQ(call(owner, true, "/api/link", "{}").status, 503);  // three pages are open
+  rx("/dev/ttyS1", "poll");
+  EXPECT_EQ(pieces(call(owner, false, "/api/rx?k=" + k).body)[n1], std::string("poll"));
+  EXPECT_EQ(call(helper, false, "/api/rx?k=" + k).status, 404);  // the page of somebody else
+  EXPECT_EQ(call(owner, false, "/api/rx?k=").status, 404);
+  EXPECT_EQ(call(owner, true, "/api/tx?k=" + k, std::string(1, static_cast<char>(n1)) + "yes").status, 200);
+  EXPECT_EQ(u1.tx_captured(), std::string("yes"));
+  now += WebApi::kSilentLinkMs + 1;
+  EXPECT_TRUE(web.link_alive(link, now));
+  EXPECT_EQ(call(owner, true, "/api/link", "{}").status, 200);  // the silent one gave way
+
+  // A new password ends everybody else's session, also an open page.
+  Browser owner2 = sign_in("admin", "AdminPass123!");
+  EXPECT_EQ(call(owner2, true, "/api/settings", "{\"admin_password\":\"NewPass456!\"}").status, 200);
+  EXPECT_EQ(call(owner2, false, "/api/state").status, 200);
+  EXPECT_EQ(call(owner, false, "/api/state").status, 401);
+  EXPECT_TRUE(!web.link_alive(link, now) && web.link_alive(link2, now));
+  web.link_input(link, reinterpret_cast<const uint8_t*>(typed.data()), typed.size(), now);
+  EXPECT_EQ(u2.tx_captured(), std::string("show\r"));
+  EXPECT_EQ(call(helper, false, "/api/state").status, 200);
+  EXPECT_EQ(call(helper, true, "/api/logout", "{}").status, 200);
+  EXPECT_TRUE(call(helper, false, "/api/state").status == 401 && !web.link_alive(link2, now));
+  now += WebApi::kSessionMs;
+  EXPECT_EQ(call(owner2, false, "/api/state").status, 401);  // 15 minutes without a request
+
+  // Guessing is slowed down, per address.
+  for (int i = 0; i < 20; i++) call(stranger, true, "/api/login", "{\"username\":\"admin\",\"password\":\"guess\"}");
+  EXPECT_EQ(call(stranger, true, "/api/login", "{\"username\":\"admin\",\"password\":\"NewPass456!\"}").status, 429);
+  Browser elsewhere;
+  elsewhere.peer = "192.0.2.77";
+  EXPECT_EQ(call(elsewhere, true, "/api/login", "{\"username\":\"admin\",\"password\":\"NewPass456!\"}").status, 200);
+
+  // From http to https, to the same name, and never to a place somebody wrote into the request.
+  EXPECT_EQ(https_location("GET / HTTP/1.1\r\nHost: rack-7.local\r\n\r\n", "192.0.2.9"), std::string("https://rack-7.local/"));
+  EXPECT_EQ(https_location("GET / HTTP/1.1\r\nhost: 192.0.2.9:80\r\n\r\n", "192.0.2.9"), std::string("https://192.0.2.9/"));
+  for (const char* host : {"evil.org/x", "a@b", "[::1]", "", "x\"y"}) {
+    EXPECT_EQ(https_location(std::string("GET / HTTP/1.1\r\nHost: ") + host + "\r\n\r\n", "192.0.2.9"), std::string("https://192.0.2.9/"));
+  }
+  EXPECT_EQ(https_location("GET / HTTP/1.0\r\n\r\n", "192.0.2.9"), std::string("https://192.0.2.9/"));
+
+  // The certificate survives a restart and not a wipe.
+  cfg.save_tls_identity("CERT", "KEY");
+  std::string a, b;
+  ConfigStore again(&kv, nullptr);
+  EXPECT_TRUE(again.load(5) && again.load_tls_identity(a, b) && a == "CERT" && b == "KEY");
+  kv.erase_all_secure();
+  EXPECT_TRUE(!again.load_tls_identity(a, b));
+}
+
 void test_multitask_lock_hierarchy_and_concurrency() {
   std::cout << "[TEST] Multi-task FlightRecorder / LoginRateLimiter / ConfigStore synchronization & lock hierarchy..." << std::endl;
   crypto_init();
@@ -2461,6 +2675,7 @@ int main() {
   test_internal_config_fields_patch_boundary();
   test_rx_listener_is_finished_when_removed();
   test_ssh_menu_ports_and_screen_lock();
+  test_web_page();
   test_multitask_lock_hierarchy_and_concurrency();
   test_rate_limiter_eviction_and_ble_verify_reset();
   test_nvs_size_guard_preserves_existing_settings();

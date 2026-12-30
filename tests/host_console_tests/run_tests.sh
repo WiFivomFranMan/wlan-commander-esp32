@@ -5,6 +5,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FW_DIR="$(cd "$SCRIPT_DIR/../../firmware/wlc_admin_console" && pwd)"
 BIN="$SCRIPT_DIR/wlc_host_tests"
 
+python3 "$SCRIPT_DIR/../../scripts/make_web_assets.py" --check
+
 INC_LIBS=()
 LINK_LIBS=()
 if [ -d /opt/homebrew/opt/libsodium/include ]; then
@@ -36,6 +38,7 @@ clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
   "$FW_DIR/wlc_serial_mux.cpp" \
   "$FW_DIR/wlc_ctl_rpc.cpp" \
   "$FW_DIR/wlc_ssh_server.cpp" \
+  "$FW_DIR/wlc_web_api.cpp" \
   "$FW_DIR/wlc_term.cpp" \
   "$FW_DIR/wlc_screen_lock.cpp" \
   "$SCRIPT_DIR/test_main.cpp" \

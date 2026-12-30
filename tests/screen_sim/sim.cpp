@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
   s.serial = "deadbeef0001"; s.hostname = "a-very-long-name-of-32-characters"; s.fw_version = "2027.12.12+1234567";
   s.security_tier = "gobag_rescue"; s.usb_role = "device_hid_kvm"; s.deployment_mode = "lan_oob"; s.usb_ip = "198.18.42.1";
   s.ap_ssid = s.sta_ssid = "A Wi-Fi name with 32 characters!"; s.hotspot_ready = s.wifi_ready = true; s.active_ip = "198.51.100.200";
-  s.ble_long_range = true; s.screen_lock = "none"; s.ssh_fingerprint = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
+  s.web_certificate = std::string(64, '8'); s.ble_long_range = true; s.screen_lock = "none"; s.ssh_fingerprint = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
   for (const char* p : {"/dev/ttyS1", "/dev/ttyS2", "/dev/ttyUSB0"}) {
     wlc::ui::PortRow r; r.path = p; r.baud = 921600; r.suggested_baud = 9600; r.online = true; r.rx_bytes = r.tx_bytes = 1234567890; s.ports.push_back(r);
   }

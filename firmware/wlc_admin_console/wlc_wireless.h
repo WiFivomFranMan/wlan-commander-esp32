@@ -12,7 +12,9 @@
 #include "wlc_platform.h"
 #include "wlc_serial_mux.h"
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace wlc {
@@ -37,12 +39,14 @@ class WirelessSubsystem {
   std::string network_summary() const;
   bool has_ip_interface() const;
   std::string active_ip() const;
+  std::string web_certificate() const;  // SHA-256 as hex, empty while the web page is off
+  void set_restart(std::function<void()> f) { restart_ = std::move(f); }  // before begin()
 
  private:
   void init_ble();
   void update_ble_name();
   void apply_wifi_and_mesh();
-  void update_web_server(bool usb_net_up, const std::string& usb_net_ip);
+  void update_web_server(bool usb_net_up);
   void update_led(uint64_t now_ms);
 
   ConfigStore* cfg_ = nullptr;
@@ -54,7 +58,10 @@ class WirelessSubsystem {
   bool ble_started_ = false;
   std::string ble_name_;
   bool mdns_started_ = false;
-  bool web_started_ = false;
+  std::atomic<bool> rename_wanted_{false};
+  bool wifi_applied_ = false;
+  size_t wifi_stamp_ = 0;
+  std::function<void()> restart_;
   bool mesh_started_ = false;
   bool usb_net_up_ = false;
   std::string usb_net_ip_;

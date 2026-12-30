@@ -25,6 +25,7 @@
 #include <Preferences.h>
 #endif
 #include "wlc_usb_s3.h"
+#include "wlc_web_server.h"
 #include "wlc_wireless.h"
 
 using namespace wlc;
@@ -155,7 +156,7 @@ void update_ui(uint64_t now_ms) {
   snap.sta_ssid = c.sta_ssid;
   if (c.deployment_mode == "hotspot" || c.deployment_mode == "lan_oob") snap.active_ip = g_wireless.active_ip();
   snap.web_console_enabled = c.web_console_enabled;
-  snap.web_port = c.web_port;
+  snap.web_certificate = g_wireless.web_certificate();
   snap.ssh_port = c.ssh_port;
   snap.usb_connected = g_usb_s3.ncm_link_up();
   snap.fw_version = WLC_FW_VERSION;
@@ -447,6 +448,7 @@ void setup() {
   // Bluetooth, Wi-Fi, USB, several SSH sessions and display DMA.
   heap_caps_malloc_extmem_enable(256);
 #endif
+  web_server_use_psram();
 #if WLC_SCREEN_DEBUG
   set_arduino_panic_handler(on_crash, nullptr);
 #endif
@@ -484,6 +486,7 @@ void setup() {
       []() { return g_wireless.mesh_peer_count(); },
       []() { return g_wireless.network_summary(); },
       WLC_HAS_UI == 1,
+      []() { return g_wireless.web_certificate(); },
   });
 
   g_ssh.set_deps({
@@ -502,6 +505,7 @@ void setup() {
 #endif
   heap_log("usb", true);
 
+  g_wireless.set_restart([]() { g_pending_reboot_at_ms = monotonic_ms() + 800; });
   g_wireless.begin(&g_cfg, &g_mux, &g_flight_log, &g_rpc, &g_rate_limiter);
   heap_log("bluetooth", true);
   sync_ssh_and_wireless();

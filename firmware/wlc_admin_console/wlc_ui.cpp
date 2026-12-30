@@ -1245,8 +1245,8 @@ void on_web_qr(lv_event_t*) {
   const std::string ip = login_ip(g_last);
   if (!g_last.provisioned || ip.empty() || !g_last.web_console_enabled) return;
   char buf[96];
-  snprintf(buf, sizeof(buf), "http://%s:%u/", ip.c_str(), (unsigned)g_last.web_port);
-  open_qr(buf, "Browser console", buf);
+  snprintf(buf, sizeof(buf), "https://%s/", ip.c_str());
+  open_qr(buf, "Web page", std::string(buf) + "\nYour browser warns you once. Compare the fingerprint: More > Device info.");
 }
 
 void on_setup_link(lv_event_t*) {
@@ -1973,7 +1973,12 @@ void refresh_info() {
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
            reset_reason_text((int)esp_reset_reason()), battery.c_str());
-  set_text(g_info_lbl, buf);
+  std::string text = buf;
+  if (!g_last.web_certificate.empty()) {
+    text += "\nWeb page: fingerprint of the certificate (SHA-256)\n ";
+    for (size_t i = 0; i < g_last.web_certificate.size(); i += 4) text += " " + g_last.web_certificate.substr(i, 4);
+  }
+  set_text(g_info_lbl, text);
 }
 void open_info_page(lv_event_t*) {
   lv_obj_t* b = open_sub("Device info");
@@ -2261,7 +2266,7 @@ void build_ui() {
   lv_obj_set_style_text_font(lv_obj_get_child(g_conn_qr_note, 0), &lv_font_montserrat_16, 0);
   g_conn_qr_btn = make_button(conn, "Show pairing QR", on_pairing_qr);
   g_conn_ssh_qr_btn = make_button(conn, "SSH login QR", on_ssh_qr);
-  g_conn_web_qr_btn = make_button(conn, "Browser console QR", on_web_qr);
+  g_conn_web_qr_btn = make_button(conn, "Web page QR", on_web_qr);
 
   // More
   style_page(more);

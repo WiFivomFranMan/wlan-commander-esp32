@@ -75,7 +75,7 @@ struct Snapshot {
   std::string sta_ssid;
   std::string active_ip;            // hotspot or Wi-Fi address, if any
   bool web_console_enabled = false;
-  uint16_t web_port = 80;
+  std::string web_certificate;      // SHA-256 as hex, empty while the web page is off
   uint16_t ssh_port = 22;
   bool usb_connected = false;       // a USB host has the device enumerated
   std::string fw_version;

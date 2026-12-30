@@ -8,6 +8,7 @@
 #include "wlc_ble_frag.h"
 #include "wlc_ui.h"
 #include "wlc_usb_s3.h"
+#include "wlc_web_server.h"
 #include "src/boards/wlc_board.h"
 
 #if !WLC_TARGET_HOST
@@ -15,7 +16,6 @@
 #include <Arduino.h>
 #include <ESPmDNS.h>
 #include <NimBLEDevice.h>
-#include <WebServer.h>
 #include <WiFi.h>
 #include <esp_eap_client.h>
 #include <esp_mac.h>
@@ -33,145 +33,6 @@
 namespace wlc {
 
 namespace {
-
-// =========================================================================
-// Offline Smart-Hands Web Rescue Terminal HTML (Zero Internet / Zero CDN)
-// =========================================================================
-const char kRescueHtml[] PROGMEM = R"HTML(<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>WLAN Commander Go-Bag Rescue Terminal</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#0d1117;color:#e6edf3;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-header{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:#161b22;border-bottom:1px solid #30363d}
-.badge{background:#1f6feb;color:#fff;padding:2px 8px;border-radius:10px;font-size:12px}
-main{max-width:1040px;margin:0 auto;padding:14px}
-.card{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px;margin-bottom:12px}
-input,select,button{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:8px 10px;font-family:inherit;font-size:13px}
-button{background:#238636;border-color:#2ea043;cursor:pointer;font-weight:600}
-button.warn{background:#9e6a03;border-color:#d29922}
-button.danger{background:#da3633;border-color:#f85149}
-#term{height:380px;overflow-y:auto;background:#010409;border:1px solid #30363d;border-radius:6px;padding:10px;white-space:pre-wrap;font-size:12px;line-height:1.4}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
-.hidden{display:none}
-</style>
-</head>
-<body>
-<header>
-  <div><strong>WLAN Commander</strong> &middot; Go-Bag Rescue Console</div>
-  <div id="statusBadge" class="badge">Locked</div>
-</header>
-<main>
-  <div id="loginCard" class="card">
-    <h3>Smart-Hands / Admin Rescue Login</h3>
-    <div class="row">
-      <select id="userSel"><option value="admin">admin</option><option value="smarthands">smarthands</option></select>
-      <input id="pwIn" type="password" placeholder="Password / PIN" autocomplete="current-password">
-      <button onclick="doLogin()">Unlock Console</button>
-    </div>
-    <p id="loginErr" style="color:#f85149"></p>
-  </div>
-  <div id="appCard" class="hidden">
-    <div class="card">
-      <div class="row">
-        <label>Port:</label><select id="portSel" onchange="switchPort()"></select>
-        <label>Baud:</label>
-        <select id="baudSel">
-          <option>9600</option><option>19200</option><option>38400</option><option>57600</option>
-          <option selected>115200</option><option>230400</option><option>460800</option><option>921600</option>
-        </select>
-        <button onclick="applyBaud()">Set Baud</button>
-        <button class="warn" onclick="sendBreak()">Send 250ms BREAK</button>
-        <button onclick="loadLog()">Flight Log</button>
-        <button onclick="identifyLed()">Identify LED</button>
-        <button class="danger" onclick="doLogout()">Logout</button>
-      </div>
-      <div id="statLine" style="font-size:11px;color:#8b949e;margin-top:8px"></div>
-    </div>
-    <div id="term"></div>
-    <div class="row">
-      <input id="txIn" style="flex:1" placeholder="Type serial command and press Enter..." onkeydown="if(event.key==='Enter')sendTx()">
-      <button onclick="sendTx()">Send CR/LF</button>
-      <button onclick="sendRaw('\x03')">Ctrl-C</button>
-    </div>
-  </div>
-</main>
-<script>
-let csrf='', activePort='/dev/ttyS1', pollTimer=null;
-async function api(path, method='GET', body=null){
-  const opts={method, credentials:'same-origin', headers:{}};
-  if(csrf) opts.headers['X-WLC-CSRF']=csrf;
-  if(body!==null){ opts.headers['Content-Type']='application/json'; opts.body=JSON.stringify(body); }
-  const r=await fetch(path, opts);
-  return await r.json();
-}
-async function doLogin(){
-  document.getElementById('loginErr').textContent='';
-  const res=await api('/api/login','POST',{username:document.getElementById('userSel').value,password:document.getElementById('pwIn').value});
-  if(!res.ok){ document.getElementById('loginErr').textContent=res.error||'Auth failed'; return; }
-  csrf=res.csrf;
-  document.getElementById('pwIn').value='';
-  document.getElementById('loginCard').classList.add('hidden');
-  document.getElementById('appCard').classList.remove('hidden');
-  document.getElementById('statusBadge').textContent=res.role;
-  pollLoop();
-}
-async function doLogout(){
-  await api('/api/logout','POST',{});
-  csrf=''; clearTimeout(pollTimer);
-  document.getElementById('appCard').classList.add('hidden');
-  document.getElementById('loginCard').classList.remove('hidden');
-  document.getElementById('statusBadge').textContent='Locked';
-}
-function appendTerm(txt){
-  if(!txt) return;
-  const el=document.getElementById('term');
-  el.textContent+=txt;
-  if(el.textContent.length>32768) el.textContent=el.textContent.slice(-24576);
-  el.scrollTop=el.scrollHeight;
-}
-async function pollLoop(){
-  try{
-    const d=await api('/api/poll?port='+encodeURIComponent(activePort));
-    if(d.ok){
-      document.getElementById('statLine').textContent=d.status_line||'';
-      const sel=document.getElementById('portSel');
-      if(d.ports && sel.options.length!==d.ports.length){
-        sel.innerHTML='';
-        d.ports.forEach(p=>{const o=document.createElement('option');o.value=p.path;o.textContent=p.path+' ('+p.baud+')';sel.appendChild(o);});
-        if(d.active_port) activePort=d.active_port;
-        sel.value=activePort;
-      }
-      if(d.rx) appendTerm(d.rx);
-    }
-  }catch(e){}
-  pollTimer=setTimeout(pollLoop, 300);
-}
-function switchPort(){ activePort=document.getElementById('portSel').value; }
-async function sendTx(){
-  const inp=document.getElementById('txIn');
-  const txt=inp.value+'\r\n'; inp.value='';
-  await api('/api/tx','POST',{port:activePort,data:txt});
-}
-async function sendRaw(s){ await api('/api/tx','POST',{port:activePort,data:s}); }
-async function applyBaud(){
-  await api('/api/port','POST',{port:activePort,baud:parseInt(document.getElementById('baudSel').value,10)});
-}
-async function sendBreak(){
-  await api('/api/break','POST',{port:activePort,duration_ms:250});
-  appendTerm('\n[Sent 250ms BREAK]\n');
-}
-async function loadLog(){
-  const r=await api('/api/ctl','POST',{cmd:'flight_log',max_bytes:4096});
-  if(r.ok) appendTerm('\n--- Flight Log ---\n'+(r.log||'')+'\n------------------\n');
-}
-async function identifyLed(){ await api('/api/ctl','POST',{cmd:'identify',duration_ms:10000}); }
-</script>
-</body>
-</html>
-)HTML";
 
 // =========================================================================
 // Shared Wireless & BLE State
@@ -210,17 +71,7 @@ struct WirelessState {
   std::string ble_active_port = "/dev/ttyS1";
   std::string ble_rx_buf;
 
-  // Web Rescue state
-  WebServer* web = nullptr;
-  struct WebSession {
-    std::string sid;
-    std::string csrf;
-    std::string role;
-    uint64_t expires_ms = 0;
-  };
-  std::vector<WebSession> web_sessions;
-  std::mutex web_rx_mu;
-  std::map<std::string, std::string> web_rx_by_port;
+  WebApi web;
 
   // ESP-NOW Encrypted Mesh state
   std::atomic<bool> mesh_active{false};
@@ -712,197 +563,6 @@ class WlcBleConsoleCbs : public NimBLECharacteristicCallbacks {
   void onWrite(NimBLECharacteristic* pChar, NimBLEConnInfo&) override { ble_enqueue_write(BleWorkKind::Console, pChar); }
 };
 
-// =========================================================================
-// Offline Smart-Hands Web Rescue Handlers
-// =========================================================================
-
-std::string extract_cookie_sid(const std::string& cookie_hdr) {
-  size_t pos = cookie_hdr.find("wlc_sid=");
-  if (pos == std::string::npos) return "";
-  pos += 8;
-  size_t end = cookie_hdr.find(';', pos);
-  return (end == std::string::npos) ? cookie_hdr.substr(pos) : cookie_hdr.substr(pos, end - pos);
-}
-
-const WirelessState::WebSession* authenticate_web_request(bool require_csrf) {
-  if (!g_wl.web) return nullptr;
-  std::string sid = extract_cookie_sid(std::string(g_wl.web->header("Cookie").c_str()));
-  if (sid.empty()) return nullptr;
-  uint64_t now_ms = monotonic_ms();
-  for (auto it = g_wl.web_sessions.begin(); it != g_wl.web_sessions.end();) {
-    if (now_ms >= it->expires_ms) {
-      it = g_wl.web_sessions.erase(it);
-    } else if (constant_time_eq_str(it->sid, sid)) {
-      if (require_csrf) {
-        std::string hdr_csrf = g_wl.web->header("X-WLC-CSRF").c_str();
-        if (!constant_time_eq_str(it->csrf, hdr_csrf)) return nullptr;
-      }
-      it->expires_ms = now_ms + 900000ULL;  // 15-min sliding idle expiry
-      return &(*it);
-    } else {
-      ++it;
-    }
-  }
-  return nullptr;
-}
-
-void setup_web_routes(WebServer* srv) {
-  const char* hdrs[] = {"Cookie", "X-WLC-CSRF"};
-  srv->collectHeaders(hdrs, 2);
-
-  srv->on("/", HTTP_GET, [srv]() {
-    srv->sendHeader("Cache-Control", "no-store");
-    srv->sendHeader("X-Frame-Options", "DENY");
-    srv->send_P(200, "text/html", kRescueHtml);
-  });
-
-  srv->on("/api/login", HTTP_POST, [srv]() {
-    JsonValue req;
-    if (!JsonValue::parse(srv->arg("plain").c_str(), req, 1024)) {
-      srv->send(400, "application/json", "{\"ok\":false,\"error\":\"invalid_json\"}");
-      return;
-    }
-    uint64_t now_ms = monotonic_ms();
-    std::string rl_key = "web:" + std::string(srv->client().remoteIP().toString().c_str());
-    if (g_wl.rate_limiter && g_wl.rate_limiter->is_locked_out(rl_key, now_ms)) {
-      srv->send(429, "application/json", "{\"ok\":false,\"error\":\"rate_limited\"}");
-      return;
-    }
-    std::string user = req.get_string("username");
-    std::string pw = req.get_string("password");
-    std::string role;
-    bool ok = g_wl.cfg && g_wl.cfg->verify_password_for_user(user, pw, role);
-    secure_zero(&pw[0], pw.size());
-    if (!ok) {
-      if (g_wl.rate_limiter) g_wl.rate_limiter->record_failure(rl_key, now_ms);
-      srv->send(401, "application/json", "{\"ok\":false,\"error\":\"invalid_credentials\"}");
-      return;
-    }
-    if (g_wl.rate_limiter) g_wl.rate_limiter->record_success(rl_key);
-
-    uint8_t sid_raw[16]{}, csrf_raw[16]{};
-    random_bytes(sid_raw, sizeof(sid_raw));
-    random_bytes(csrf_raw, sizeof(csrf_raw));
-    WirelessState::WebSession ws{
-      hex_encode(sid_raw, sizeof(sid_raw)),
-      hex_encode(csrf_raw, sizeof(csrf_raw)),
-      role,
-      now_ms + 900000ULL
-    };
-    if (g_wl.web_sessions.size() >= 8) g_wl.web_sessions.erase(g_wl.web_sessions.begin());
-    g_wl.web_sessions.push_back(ws);
-
-    srv->sendHeader("Set-Cookie", ("wlc_sid=" + ws.sid + "; HttpOnly; SameSite=Strict; Path=/").c_str());
-    JsonValue resp = JsonValue::make_object();
-    resp.set("ok", JsonValue::make_bool(true));
-    resp.set("role", JsonValue::make_string(role));
-    resp.set("csrf", JsonValue::make_string(ws.csrf));
-    srv->send(200, "application/json", resp.dump().c_str());
-  });
-
-  srv->on("/api/logout", HTTP_POST, [srv]() {
-    const auto* ws = authenticate_web_request(true);
-    if (!ws) {
-      srv->send(401, "application/json", "{\"ok\":false}");
-      return;
-    }
-    std::string sid = ws->sid;
-    g_wl.web_sessions.erase(
-        std::remove_if(g_wl.web_sessions.begin(), g_wl.web_sessions.end(),
-                       [&](const WirelessState::WebSession& s) { return s.sid == sid; }),
-        g_wl.web_sessions.end());
-    srv->sendHeader("Set-Cookie", "wlc_sid=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/");
-    srv->send(200, "application/json", "{\"ok\":true}");
-  });
-
-  srv->on("/api/poll", HTTP_GET, [srv]() {
-    const auto* ws = authenticate_web_request(false);
-    if (!ws) {
-      srv->send(401, "application/json", "{\"ok\":false,\"error\":\"unauthorized\"}");
-      return;
-    }
-    std::string def_port = g_wl.cfg ? g_wl.cfg->active().default_port : "/dev/ttyS1";
-    std::string req_port = srv->hasArg("port") ? std::string(srv->arg("port").c_str()) : def_port;
-    std::string rx_chunk;
-    {
-      std::lock_guard<std::mutex> lk(g_wl.web_rx_mu);
-      auto it = g_wl.web_rx_by_port.find(req_port);
-      if (it != g_wl.web_rx_by_port.end()) rx_chunk.swap(it->second);
-    }
-    JsonValue resp = JsonValue::make_object();
-    resp.set("ok", JsonValue::make_bool(true));
-    resp.set("active_port", JsonValue::make_string(req_port));
-    resp.set("rx", JsonValue::make_string(rx_chunk));
-    if (g_wl.rpc) {
-      resp.set("status_line", JsonValue::make_string(g_wl.rpc->format_status_line(monotonic_ms())));
-    }
-    JsonValue arr = JsonValue::make_array();
-    if (g_wl.mux) {
-      for (const auto& p : g_wl.mux->list_ports()) {
-        JsonValue pj = JsonValue::make_object();
-        pj.set("path", JsonValue::make_string(p.path));
-        pj.set("baud", JsonValue::make_int(p.baud));
-        arr.push(std::move(pj));
-      }
-    }
-    resp.set("ports", std::move(arr));
-    srv->send(200, "application/json", resp.dump().c_str());
-  });
-
-  srv->on("/api/tx", HTTP_POST, [srv]() {
-    const auto* ws = authenticate_web_request(true);
-    if (!ws) { srv->send(401, "application/json", "{\"ok\":false}"); return; }
-    JsonValue req;
-    if (!JsonValue::parse(srv->arg("plain").c_str(), req, 4096)) {
-      srv->send(400, "application/json", "{\"ok\":false}");
-      return;
-    }
-    std::string port = req.get_string("port", g_wl.cfg ? g_wl.cfg->active().default_port : "/dev/ttyS1");
-    std::string data = req.get_string("data");
-    size_t w = g_wl.mux ? g_wl.mux->write_to_port(port, reinterpret_cast<const uint8_t*>(data.data()), data.size()) : 0;
-    JsonValue resp = JsonValue::make_object();
-    resp.set("ok", JsonValue::make_bool(true));
-    resp.set("written", JsonValue::make_int(static_cast<int64_t>(w)));
-    srv->send(200, "application/json", resp.dump().c_str());
-  });
-
-  srv->on("/api/port", HTTP_POST, [srv]() {
-    const auto* ws = authenticate_web_request(true);
-    if (!ws) { srv->send(401, "application/json", "{\"ok\":false}"); return; }
-    JsonValue req;
-    if (!JsonValue::parse(srv->arg("plain").c_str(), req, 1024)) {
-      srv->send(400, "application/json", "{\"ok\":false}");
-      return;
-    }
-    req.set("cmd", JsonValue::make_string("port_set"));
-    RpcContext rctx{RpcTransport::WebAuth, true, ws->role, false, monotonic_ms()};
-    std::string resp = g_wl.rpc ? g_wl.rpc->handle_json(req.dump(), rctx) : "{\"ok\":false}";
-    srv->send(200, "application/json", resp.c_str());
-  });
-
-  srv->on("/api/break", HTTP_POST, [srv]() {
-    const auto* ws = authenticate_web_request(true);
-    if (!ws) { srv->send(401, "application/json", "{\"ok\":false}"); return; }
-    JsonValue req;
-    if (!JsonValue::parse(srv->arg("plain").c_str(), req, 1024)) {
-      srv->send(400, "application/json", "{\"ok\":false}");
-      return;
-    }
-    req.set("cmd", JsonValue::make_string("send_break"));
-    RpcContext rctx{RpcTransport::WebAuth, true, ws->role, false, monotonic_ms()};
-    std::string resp = g_wl.rpc ? g_wl.rpc->handle_json(req.dump(), rctx) : "{\"ok\":false}";
-    srv->send(200, "application/json", resp.c_str());
-  });
-
-  srv->on("/api/ctl", HTTP_POST, [srv]() {
-    const auto* ws = authenticate_web_request(true);
-    if (!ws) { srv->send(401, "application/json", "{\"ok\":false}"); return; }
-    RpcContext rctx{RpcTransport::WebAuth, true, ws->role, false, monotonic_ms()};
-    std::string resp = g_wl.rpc ? g_wl.rpc->handle_json(srv->arg("plain").c_str(), rctx) : "{\"ok\":false}";
-    srv->send(200, "application/json", resp.c_str());
-  });
-}
-
 }  // namespace
 
 WirelessSubsystem::~WirelessSubsystem() = default;
@@ -921,19 +581,21 @@ void WirelessSubsystem::begin(ConfigStore* cfg, SerialMux* mux, FlightRecorder* 
   g_wl.rpc = rpc;
   g_wl.rate_limiter = rate_limiter;
 
+  WebApiDeps web;
+  web.cfg = cfg;
+  web.mux = mux;
+  web.rpc = rpc;
+  web.rate_limiter = rate_limiter;
+  web.on_renamed = [this]() { rename_wanted_ = true; };
+  web.restart = restart_;
+  web.has_screen = WLC_TARGET_S3 && WLC_HAS_SCREEN;
+  g_wl.web.begin(std::move(web));
+
   if (mux_) {
     mux_->add_rx_listener([](const std::string& port, const uint8_t* data, size_t len) {
       if (len == 0) return;
       size_t dropped = 0;
-      if (g_wl.web) {
-        std::lock_guard<std::mutex> lk(g_wl.web_rx_mu);
-        auto& buf = g_wl.web_rx_by_port[port];
-        constexpr size_t kMaxWebRxBytes = 8192;
-        size_t room = (buf.size() < kMaxWebRxBytes) ? (kMaxWebRxBytes - buf.size()) : 0;
-        size_t keep = std::min(len, room);
-        if (keep > 0) buf.append(reinterpret_cast<const char*>(data), keep);
-        dropped += len - keep;
-      }
+      g_wl.web.on_serial(port, data, len);
       if (g_wl.ble_connected && g_wl.ble_auth.is_authenticated()) {
         std::lock_guard<std::mutex> lk(g_wl.ble_rx_mu);
         if (port == g_wl.ble_active_port) {
@@ -1030,12 +692,27 @@ void WirelessSubsystem::apply_config(bool usb_net_up, const std::string& usb_net
   usb_net_ip_ = usb_net_ip;
   update_ble_name();
   apply_wifi_and_mesh();
-  update_web_server(usb_net_up, usb_net_ip);
+  update_web_server(usb_net_up);
 }
 
 void WirelessSubsystem::apply_wifi_and_mesh() {
   if (!cfg_) return;
   const DeviceConfig& c = cfg_->active();
+
+  // Setting up the Wi-Fi cuts everybody off for a moment, so only when something of it has changed.
+  std::string now;
+  for (const std::string& part : {c.deployment_mode, c.hostname, c.ap_ssid, c.ap_psk, c.sta_ssid, c.sta_psk, c.eap_method,
+                                  c.eap_identity, c.eap_username, c.eap_password, c.eap_ca_cert_pem, c.eap_client_cert_pem,
+                                  c.eap_client_key_pem, c.mesh_role, c.mesh_key_hex}) {
+    now += part;
+    now += '\n';
+  }
+  now += std::to_string(c.provisioned) + std::to_string(c.ap_wpa3) + std::to_string(c.mesh_channel) + "/" + std::to_string(c.ssh_port);
+  const size_t stamp = std::hash<std::string>{}(now);
+  secure_zero(&now[0], now.size());
+  if (wifi_applied_ && stamp == wifi_stamp_) return;
+  wifi_applied_ = true;
+  wifi_stamp_ = stamp;
 
   if (mdns_started_) {
     MDNS.end();
@@ -1126,8 +803,7 @@ void WirelessSubsystem::apply_wifi_and_mesh() {
   }
 }
 
-void WirelessSubsystem::update_web_server(bool usb_net_up, const std::string& usb_net_ip) {
-  (void)usb_net_ip;
+void WirelessSubsystem::update_web_server(bool usb_net_up) {
   if (!cfg_) return;
   const DeviceConfig& c = cfg_->active();
   bool should_run = c.provisioned &&
@@ -1135,21 +811,9 @@ void WirelessSubsystem::update_web_server(bool usb_net_up, const std::string& us
                     c.web_console_enabled &&
                     (c.deployment_mode == "hotspot" || c.deployment_mode == "lan_oob" || usb_net_up);
 
-  if (!should_run) {
-    if (g_wl.web) {
-      g_wl.web->stop();
-      delete g_wl.web;
-      g_wl.web = nullptr;
-    }
-    web_started_ = false;
-    return;
-  }
-  if (!g_wl.web) {
-    g_wl.web = new WebServer(c.web_port);
-    setup_web_routes(g_wl.web);
-    g_wl.web->begin();
-    web_started_ = true;
-  }
+  if (should_run == web_server_running()) return;
+  if (should_run) web_server_start(&g_wl.web, cfg_);
+  else web_server_stop();
 }
 
 void WirelessSubsystem::trigger_identify(uint32_t duration_ms) {
@@ -1226,8 +890,13 @@ void WirelessSubsystem::update_led(uint64_t now_ms) {
 }
 
 void WirelessSubsystem::poll(uint64_t now_ms) {
-  if (g_wl.web) {
-    g_wl.web->handleClient();
+  web_server_poll(now_ms);
+  if (rename_wanted_.exchange(false)) {
+    update_ble_name();
+    if (mdns_started_) {  // comes back below with the new name
+      MDNS.end();
+      mdns_started_ = false;
+    }
   }
 
   // Start mDNS once Wi-Fi STA connects in lan_oob mode
@@ -1287,6 +956,8 @@ void WirelessSubsystem::poll(uint64_t now_ms) {
   update_led(now_ms);
 }
 
+std::string WirelessSubsystem::web_certificate() const { return web_server_running() ? g_wl.web.certificate() : ""; }
+
 }  // namespace wlc
 
 #else  // WLC_TARGET_HOST
@@ -1302,6 +973,7 @@ size_t WirelessSubsystem::mesh_peer_count() const { return 0; }
 std::string WirelessSubsystem::network_summary() const { return "host"; }
 bool WirelessSubsystem::has_ip_interface() const { return false; }
 std::string WirelessSubsystem::active_ip() const { return ""; }
+std::string WirelessSubsystem::web_certificate() const { return ""; }
 
 }  // namespace wlc
 

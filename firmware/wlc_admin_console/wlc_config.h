@@ -143,8 +143,12 @@ class ConfigStore {
 
   bool is_provisioned() const;
   bool verify_screen_pin(const std::string& pin) const;
-  // Changes only the screen lock and keeps it at once: it cannot cut a connection, so there is nothing
-  // to try for 90 seconds, and the speeds of the ports stay as they are now. `pin` is used for "pin".
+  // Keeps a change at once, without the 90 seconds: only for settings that cannot cut a connection.
+  // Nothing is applied beyond the settings themselves: the Wi-Fi and the speeds in use stay as they are.
+  bool keep_at_once(const JsonValue& patch, std::string& error_out);
+  // The lock of the screen, kept at once. `pin` is used for "pin".
+  bool load_tls_identity(std::string& certificate, std::string& key) const;
+  void save_tls_identity(const std::string& certificate, const std::string& key);
   bool set_screen_lock(const std::string& mode, const std::string& pin, std::string& error_out);
   bool has_pending_confirm() const;
   uint32_t pending_confirm_remaining_sec(uint64_t now_ms) const;

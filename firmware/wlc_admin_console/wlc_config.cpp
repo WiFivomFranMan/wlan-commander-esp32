@@ -545,7 +545,7 @@ bool NvsKvBackend::put_string(const std::string& key, const std::string& val) {
 bool NvsKvBackend::erase_all_secure() {
   Preferences p;
   if (p.begin("wlc_cfg", false)) {
-    static const char* kKeys[] = {"cfg_good", "cfg_cand", "cand_pend", "cand_boot", "cand_tok", "host_pk", "host_sk"};
+    static const char* kKeys[] = {"cfg_good", "cfg_cand", "cand_pend", "cand_boot", "cand_tok", "host_pk", "host_sk", "tls_crt", "tls_key"};
     for (const char* k : kKeys) {
       if (p.isKey(k)) {
         p.putString(k, "00000000000000000000000000000000");
@@ -975,6 +975,13 @@ bool ConfigStore::factory_wipe_all(uint64_t now_ms) {
 }
 
 bool ConfigStore::set_screen_lock(const std::string& mode, const std::string& pin, std::string& error_out) {
+  JsonValue patch = JsonValue::make_object();
+  patch.set("screen_lock", JsonValue::make_string(mode));
+  if (mode == "pin") patch.set("screen_pin", JsonValue::make_string(pin));
+  return keep_at_once(patch, error_out);
+}
+
+bool ConfigStore::keep_at_once(const JsonValue& patch, std::string& error_out) {
   std::lock_guard<std::mutex> wlk(write_mu_);
   WlcKvBackend* kv = nullptr;
   DeviceConfig next;
@@ -991,9 +998,6 @@ bool ConfigStore::set_screen_lock(const std::string& mode, const std::string& pi
     kv = kv_;
     next = cfg_known_good_;
   }
-  JsonValue patch = JsonValue::make_object();
-  patch.set("screen_lock", JsonValue::make_string(mode));
-  if (mode == "pin") patch.set("screen_pin", JsonValue::make_string(pin));
   if (!next.apply_patch(patch, error_out) || !next.validate(error_out)) return false;
   if (next.to_json(false).dump().size() > kMaxNvsConfigBytes) {
     error_out = "config_too_large";
@@ -1008,6 +1012,18 @@ bool ConfigStore::set_screen_lock(const std::string& mode, const std::string& pi
   cfg_candidate_ = next;
   cfg_active_ = std::move(next);
   return true;
+}
+
+bool ConfigStore::load_tls_identity(std::string& certificate, std::string& key) const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return kv_ && kv_->get_string("tls_crt", certificate) && kv_->get_string("tls_key", key) && !certificate.empty() && !key.empty();
+}
+
+void ConfigStore::save_tls_identity(const std::string& certificate, const std::string& key) {
+  std::lock_guard<std::mutex> wlk(write_mu_);
+  if (!kv_) return;
+  kv_->put_string("tls_crt", certificate);
+  kv_->put_string("tls_key", key);
 }
 
 bool ConfigStore::verify_screen_pin(const std::string& pin) const {

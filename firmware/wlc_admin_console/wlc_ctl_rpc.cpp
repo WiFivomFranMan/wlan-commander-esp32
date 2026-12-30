@@ -141,6 +141,10 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
     if (effects_.get_network_summary) {
       resp.set("network", JsonValue::make_string(effects_.get_network_summary()));
     }
+    if (effects_.get_web_certificate) {  // to compare with the browser's warning
+      const std::string sha = effects_.get_web_certificate();
+      if (!sha.empty()) resp.set("web_certificate_sha256", JsonValue::make_string(sha));
+    }
     resp.set("config", c.to_json(true));
     return resp.dump();
   }
@@ -319,8 +323,10 @@ std::string ControlRpc::handle_json(const std::string& json_payload, const RpcCo
   }
 
   if (cmd == "flight_log") {
-    if (!can_operator(ctx)) {
-      return error_resp("unauthorized").dump();
+    // BOOT and a cable still read it, as documented; a helper does not.
+    const bool at_the_board = ctx.transport == RpcTransport::PhysicalUsb && ctx.boot_window_active;
+    if (!at_the_board && !can_admin(ctx, false, false)) {
+      return error_resp("admin_required").dump();
     }
     size_t max_bytes = static_cast<size_t>(std::max<int64_t>(128, std::min<int64_t>(16384, req.get_int("max_bytes", 4096))));
     std::string port_filter = req.get_string("port");

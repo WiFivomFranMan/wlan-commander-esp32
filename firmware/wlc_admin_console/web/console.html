@@ -105,8 +105,8 @@ pre{white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,
 <dialog id="ld" aria-labelledby="lt"><div class="top"><h2 id="lt">Log</h2><button class="quiet" data-close>Done</button></div><pre id="lp"></pre></dialog>
 <div id="say" role="status" hidden></div>
 
-<script src="/x.js"></script>
-<script src="/f.js"></script>
+<script src="/x.js?5.5.0"></script>
+<script src="/f.js?0.10.0"></script>
 <script>
 const $=id=>document.getElementById(id), RATES=[1200,2400,4800,9600,19200,38400,57600,115200,230400,460800,921600];
 let user='admin', csrf='', me=null, cur=null, terms={}, link=null, ctrl=false, sayT=0;
@@ -116,8 +116,8 @@ async function api(path,body){
   const r=await fetch(path,{method:body?'POST':'GET',credentials:'same-origin',headers:{'X-WLC-CSRF':csrf,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
   if(r.status===401&&me){leave('You were signed out.');throw 0} return r.json()}
 const ctl=o=>api('/api/ctl',o);
-const WORDS={invalid_credentials:'That is not right. Check the password.',rate_limited:'Too many tries. Wait a moment.',change_waits_for_keep:'Another change is still on trial. Try again in 90 seconds.',screen_pin_4_to_8_digits:'A PIN has 4 to 8 digits.',admin_password_min_8_chars:'The password needs 8 characters or more.'};
-const words=e=>WORDS[e]||'The board did not accept this ('+e+').';
+const WORDS={invalid_credentials:'That is not right. Check the password.',rate_limited:'Too many tries. Wait a moment.',change_waits_for_keep:'Another change is still on trial. Try again in 90 seconds.',screen_pin_4_to_8_digits:'A PIN has 4 to 8 digits.',admin_password_min_8_chars:'The password needs 8 characters or more.',admin_required:'Only the owner can do this.',screen_pin_missing:'A PIN has 4 to 8 digits.',too_many_pages:'This board already has three open pages.'};
+const words=e=>WORDS[e]||(/^config_too_large/.test(e)?'There is no room for more settings.':'')||'The board did not accept this ('+e+').';
 
 /* Sign in and out */
 document.querySelectorAll('[data-user]').forEach(b=>b.onclick=()=>{user=b.dataset.user;document.querySelectorAll('[data-user]').forEach(x=>x.setAttribute('aria-pressed',x===b));$('pwl').textContent=user==='admin'?'Admin password':'Helper PIN';$('pw').inputMode=user==='admin'?'text':'numeric';$('pw').focus()});
@@ -125,7 +125,7 @@ $('login').onsubmit=async e=>{e.preventDefault();$('lerr').hidden=true;let r;try
   $('pw').value='';if(!r.ok){$('lerr').textContent=words(r.error);$('lerr').hidden=false;return} csrf=r.csrf;enter()};
 function leave(t){me=null;csrf='';link&&link.close();link=null;for(const k in terms)terms[k].t.dispose();terms={};$('term').textContent='';$('app').hidden=true;$('in').hidden=false;document.querySelectorAll('dialog[open]').forEach(d=>d.close());if(t){$('lerr').textContent=t;$('lerr').hidden=false}}
 $('out').onclick=async()=>{try{await api('/api/logout',{})}catch{} leave()};
-async function enter(){me=await api('/api/state');$('in').hidden=true;$('app').hidden=false;names();tabs();open(me.ports[0].path);connect()}
+async function enter(){me=await api('/api/state');csrf=me.csrf;$('in').hidden=true;$('app').hidden=false;names();tabs();open(me.ports[0].path);connect()}
 function names(){document.querySelectorAll('.name').forEach(n=>n.textContent=me.name);document.title=me.name+' · WC console';$('set').hidden=$('log').hidden=me.role!=='admin'}
 
 /* Ports */
@@ -149,13 +149,28 @@ $('now').onclick=()=>speed(+$('baud').value,false);$('keep').onclick=()=>speed(+
 $('brk').onclick=async()=>{const r=await api('/api/break',{port:cur,duration_ms:250});say(r.ok?'Break sent.':words(r.error));term(cur).t.focus()};
 $('clr').onclick=()=>{term(cur).t.clear();term(cur).t.focus()};
 $('find').onclick=async()=>{await ctl({cmd:'identify',duration_ms:10000});say('The light blinks for 10 seconds.')};
-$('log').onclick=async()=>{$('lp').textContent='…';$('ld').showModal();const r=await ctl({cmd:'flight_log',max_bytes:16384});$('lp').textContent=r.text||'Nothing yet.'};
+$('log').onclick=async()=>{$('lp').textContent='…';$('ld').showModal();const r=await ctl({cmd:'flight_log',max_bytes:16384});$('lp').textContent=r.log||(r.ok?'Nothing yet.':words(r.error))};
 
 /* The line to the board: one live connection for all ports */
-function connect(){const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/ws');ws.binaryType='arraybuffer';const E=new TextEncoder();
-  link={up:false,close(){ws.onclose=null;ws.close()},send(p,d){if(ws.readyState===1){const i=me.ports.indexOf(port(p)),b=E.encode(d),u=new Uint8Array(b.length+1);u[0]=i;u.set(b,1);ws.send(u)}}};
-  ws.onopen=()=>{link.up=true;tools()};ws.onmessage=e=>{const u=new Uint8Array(e.data),p=me.ports[u[0]];if(!p)return;term(p.path).t.write(u.subarray(1));if(p.path!==cur&&!p.fresh){p.fresh=true;tabs()}};
-  ws.onclose=()=>{if(!me)return;link.up=false;tools();setTimeout(()=>me&&connect(),1500)}}
+const bytes=(p,d)=>{const e=new TextEncoder().encode(d),out=[];for(let i=0;i<e.length;i+=256){const c=e.subarray(i,i+256),u=new Uint8Array(c.length+1);u[0]=p.id;u.set(c,1);out.push(u)}return out};
+/* Pieces of text: number of the port, length in two bytes, text. */
+function arrived(buf){const u=new Uint8Array(buf);let mark=false;for(let i=0;i+3<=u.length;){const n=u[i+1]<<8|u[i+2],p=me&&me.ports.find(x=>x.id===u[i]);
+  if(p){term(p.path).t.write(u.slice(i+3,i+3+n));if(p.path!==cur&&!p.fresh)p.fresh=mark=true}i+=3+n}if(mark)tabs()}
+let refused=0,told=false;
+async function connect(){let k;try{const r=await api('/api/link',{});if(!me)return;if(!r.ok){if(!told)say(words(r.error));told=true;throw 0}k=r.k;told=false}catch{return setTimeout(()=>me&&connect(),3000)}
+  if(refused>1)return ask(k);const ws=new WebSocket(location.origin.replace(/^http/,'ws')+'/ws');let was=false;ws.binaryType='arraybuffer';
+  link={up:false,close(){ws.onclose=null;ws.close()},send(p,d){if(ws.readyState===1)bytes(port(p),d).forEach(u=>ws.send(u))}};
+  ws.onopen=()=>{ws.send(k);was=link.up=true;refused=0;tools()};ws.onmessage=e=>arrived(e.data);
+  ws.onclose=()=>{if(!me)return;if(!was)refused++;link.up=false;tools();setTimeout(()=>me&&connect(),1500)}}
+/* Some browsers refuse a WebSocket to a board that made its own certificate. Then the page asks again and again. */
+async function ask(k){let on=true,out=[],busy=false;const mine=link={up:false,close(){on=false},send(p,d){out.push(...bytes(port(p),d));flush()}};
+  const flush=async()=>{if(busy)return;busy=true;while(out.length){const u=out.shift();try{await fetch('/api/tx?k='+k,{method:'POST',credentials:'same-origin',headers:{'X-WLC-CSRF':csrf},body:u})}catch{}}busy=false};
+  try{mine.up=true;tools();
+    while(on&&me){const r=await fetch('/api/rx?k='+k,{credentials:'same-origin'});if(r.status===401)return leave('You were signed out.');if(!r.ok)break;const b=await r.arrayBuffer();if(b.byteLength)arrived(b);await new Promise(f=>setTimeout(f,b.byteLength?30:250))}}catch{}
+  if(on&&me){mine.up=false;tools();setTimeout(()=>me&&on&&connect(),1500)}}
+/* Ports come and go with their cables, and somebody else can change a speed. */
+setInterval(async()=>{if(!me||document.hidden||!$('ask').hidden)return;try{const n=await api('/api/state');if(!me)return;const old=JSON.stringify(me.ports.map(({fresh,...p})=>p));n.ports.forEach(p=>p.fresh=(port(p.path)||{}).fresh);
+  const open_=document.querySelector('dialog[open]');me=open_?{...me,ports:n.ports}:n;if(JSON.stringify(n.ports.map(({fresh,...p})=>p))===old)return;if(!port(cur)&&me.ports[0])return open(me.ports[0].path);tabs();if(document.activeElement!==$('baud'))tools()}catch{}},5000);
 
 /* Keys a phone does not have */
 const KEYS=[['Esc','\x1b'],['Tab','\t'],['Ctrl',0],['↑','\x1b[A'],['↓','\x1b[B'],['←','\x1b[D'],['→','\x1b[C'],['Ctrl-C','\x03']];
@@ -174,18 +189,18 @@ ${[['pin','With a PIN','Locked, the screen shows only the name and whether the b
 $('sb').innerHTML=`${lock}<section><h3>Name</h3><form id="fn"><input id="nm" value="${esc(me.name)}" maxlength="32" aria-label="Name" autocomplete="off"><div class="act"><button class="main">Save</button></div></form></section>
 <section><h3>Speed after a restart</h3><form id="fs"><div class="pair">${me.ports.filter(p=>p.fixed).map((p,i)=>`<div><label for="sp${i}">${esc(p.label)}</label><select id="sp${i}" data-p="${esc(p.path)}">${RATES.map(r=>`<option${r===p.saved?' selected':''}>${r}</option>`).join('')}</select></div>`).join('')}</div><div class="act"><button class="main">Save</button></div></form></section>
 <section><h3>Who can sign in here</h3><p class="dim small">A helper can use the ports and see nothing of the settings.</p><form id="fw"><div class="pair"><div><label for="ap">New admin password</label><input id="ap" type="password" minlength="8" autocomplete="new-password" placeholder="Unchanged"></div><div><label for="hp">New helper PIN</label><input id="hp" type="password" inputmode="numeric" minlength="6" maxlength="8" autocomplete="off" placeholder="${s.helper?'Unchanged':'No helper yet'}"></div></div><div class="act"><button class="main">Save</button></div></form></section>
-<section><h3>This board</h3><p class="dim small">${esc(s.about)}</p><div class="act"><button id="f2">Find it</button><button id="l2">Log</button><button id="rb">Restart the board</button></div></section>`;
+<section><h3>This board</h3><p class="dim small">Firmware ${esc(s.firmware)} · serial ${esc(s.serial)}<br>Fingerprint of the certificate (SHA-256): <span style="word-break:break-all">${esc(s.certificate.match(/.{1,4}/g).join(' '))}</span></p><div class="act"><button id="f2">Find it</button><button id="l2">Log</button><button id="rb">Restart the board</button></div></section>`;
 const on=(id,f)=>{const e=$(id);if(e)e.onsubmit=ev=>{ev.preventDefault();f()}};
 document.querySelectorAll('[name=lv]').forEach(r=>r.onchange=()=>$('lpin').hidden=r.value!=='pin');
-on('fl',async()=>{const v=document.querySelector('[name=lv]:checked').value,pin=$('pin').value;if(v==='pin'&&!/^[0-9]{4,8}$/.test(pin))return say(WORDS.screen_pin_4_to_8_digits);done(await api('/api/screen-lock',{mode:v,pin}),()=>{s.screen_lock=v;s.pin_set=v==='pin'})});
+on('fl',async()=>{const v=document.querySelector('[name=lv]:checked').value,pin=$('pin').value;if(v==='pin'&&!/^[0-9]{4,8}$/.test(pin))return say(WORDS.screen_pin_4_to_8_digits);done(await api('/api/settings',v==='pin'?{screen_lock:v,screen_pin:pin}:{screen_lock:v}),()=>{s.screen_lock=v;s.pin_set=v==='pin'})});
 on('fn',()=>change({hostname:$('nm').value.trim()},()=>{me.name=$('nm').value.trim();names()}));
 on('fs',()=>{const p={};$('fs').querySelectorAll('select').forEach(x=>p[x.dataset.p]={baud:+x.value});change({ports:p})});
 on('fw',()=>{const c={};if($('ap').value)c.admin_password=$('ap').value;if($('hp').value){c.smarthands_enabled=true;c.smarthands_password=$('hp').value}if(Object.keys(c).length)change(c,settings)});
 $('f2').onclick=$('find').onclick;$('l2').onclick=()=>{$('sd').close();$('log').onclick()};
 $('rb').onclick=async()=>{await api('/api/restart',{});say('The board restarts. This page comes back by itself.')}}
 function done(r,ok){if(r.ok){ok&&ok();say('Saved.')}else say(words(r.error))}
-/* The board tries a change for 90 seconds; this page is still connected, so it keeps it. */
-async function change(c,ok){const r=await ctl({cmd:'stage_config',config:c});if(!r.ok)return done(r);done(await ctl({cmd:'confirm_config',token:r.confirm_token}),async()=>{me={...me,...await api('/api/state')};tabs();tools();ok&&ok()})}
+async function change(c,ok){const r=await api('/api/settings',c);if(!r.ok)return done(r);done(r,async()=>{me={...me,...await api('/api/state')};tabs();tools();ok&&ok()})}
+fetch('/api/state',{credentials:'same-origin'}).then(r=>{if(r.ok)enter()}).catch(()=>{});
 api('/api/hello').then(h=>{if(h.name)document.querySelectorAll('.name').forEach(n=>n.textContent=h.name)}).catch(()=>{});
 </script>
 </body>

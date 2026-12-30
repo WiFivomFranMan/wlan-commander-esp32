@@ -30,7 +30,7 @@ struct SshServerDeps {
   LoginRateLimiter* rate_limiter = nullptr;
   std::function<void(uint32_t)> on_identify;
   uint32_t userauth_timeout_ms = 60000;
-  bool has_screen = false;  // the menu then has an item for the live view
+  bool has_screen = false;  // the menu then has an item for its lock
 };
 
 class SshServer {
