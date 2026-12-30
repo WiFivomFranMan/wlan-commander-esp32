@@ -6,7 +6,7 @@
 
 #include "wlc_web_server.h"
 
-#if !WLC_TARGET_HOST
+#if WLC_TARGET_S3
 
 #include "wlc_web_assets.h"
 
@@ -324,11 +324,7 @@ void plain_poll(uint64_t now_ms) {
 
 }  // namespace
 
-void web_server_use_psram() {
-#if WLC_TARGET_S3
-  mbedtls_platform_set_calloc_free(big_calloc, heap_caps_free);
-#endif
-}
+void web_server_use_psram() { mbedtls_platform_set_calloc_free(big_calloc, heap_caps_free); }
 
 void web_server_start(WebApi* api, ConfigStore* cfg) {
   if (g_https || !api || !cfg) return;
@@ -347,6 +343,7 @@ void web_server_start(WebApi* api, ConfigStore* cfg) {
   c.servercert_len = crt.size();
   c.prvtkey_pem = key.data();
   c.prvtkey_len = key.size();
+  c.httpd.stack_size = 8192;  // measured: 5.9 KB
   c.httpd.max_open_sockets = 4;
   c.httpd.uri_match_fn = httpd_uri_match_wildcard;
   c.httpd.close_fn = on_close;
@@ -405,4 +402,14 @@ void web_server_poll(uint64_t now_ms) {
 
 }  // namespace wlc
 
-#endif  // !WLC_TARGET_HOST
+#elif !WLC_TARGET_HOST  // The C5's program memory is too small for the encrypted page, and there is no other.
+
+namespace wlc {
+void web_server_use_psram() {}
+void web_server_start(WebApi*, ConfigStore*) {}
+void web_server_stop() {}
+bool web_server_running() { return false; }
+void web_server_poll(uint64_t) {}
+}  // namespace wlc
+
+#endif

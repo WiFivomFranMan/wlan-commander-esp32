@@ -1953,6 +1953,7 @@ void test_web_page() {
   EXPECT_TRUE(one.get_int("baud") == 9600 && two.get_int("baud") == 115200);  // the real speed of each port
   EXPECT_EQ(state.get("settings")->get_string("screen_lock"), std::string("unset"));
   EXPECT_EQ(state.get("settings")->get_string("certificate"), std::string("ab12"));
+  EXPECT_TRUE(state.get("settings")->get_bool("helper"));
   EXPECT_TRUE(call(helper, false, "/api/state").body.find("settings") == std::string::npos);
 
   // A foreign page, or one without the page's own key, gets nothing done.

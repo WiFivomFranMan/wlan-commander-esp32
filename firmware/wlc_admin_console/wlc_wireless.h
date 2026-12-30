@@ -59,6 +59,8 @@ class WirelessSubsystem {
   std::string ble_name_;
   bool mdns_started_ = false;
   std::atomic<bool> rename_wanted_{false};
+  std::atomic<bool> web_wanted_{false};
+  uint64_t web_try_ms_ = 0;
   bool wifi_applied_ = false;
   size_t wifi_stamp_ = 0;
   std::function<void()> restart_;

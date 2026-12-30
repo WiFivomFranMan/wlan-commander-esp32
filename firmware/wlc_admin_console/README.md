@@ -4,13 +4,13 @@ Out-of-band (OOB) serial console server, USB-C multi-cable multiplexer, Bluetoot
 
 ## What it does
 
-- **RF-silent unprovisioned boot:** unprovisioned boards keep Wi-Fi completely off (no open SoftAP, no unauthenticated SSH or HTTP listeners). Only physical USB control (`WLCINFO?` / `WLC_CTL <json>`) and authenticated BLE discovery run until provisioned.
+- **RF-silent unprovisioned boot:** unprovisioned boards keep Wi-Fi completely off (no open SoftAP, no SSH, no web page). Only physical USB control (`WLCINFO?` / `WLC_CTL <json>`) and authenticated BLE discovery run until provisioned.
 - **RS-232 and USB serial bridging** over Bluetooth LE (`WLC-BLE-FRAG-v1` framed GATT characteristics `…0002` console, `…0003` status, `…0004` control) and SSHv2 (`curve25519-sha256`, `ssh-ed25519`, `chacha20-poly1305@openssh.com`, `aes256-ctr` / `aes128-ctr`, RFC 4335 `break`, interactive `Ctrl-]` port switcher, and `exec` contracts for `picocom --baud <baud> -- '<path>'` and `wlc-console-ctl`).
 - **Three USB-OTG Port 2 roles on ESP32-S3:**
   - `otg_host_vcp` (recommended default): USB-OTG host with hub support for CDC-ACM, FTDI (`0x0403`), CP210x (`0x10C4`), CH34x (`0x1A86`) and PL2303 (`0x067B`) console cables exposed as `/dev/ttyUSB0`..`/dev/ttyUSB7`.
   - `device_composite`: TinyUSB `CDC-NCM` wired Ethernet (`198.18.42.1/24`, DHCP `198.18.42.2..10`) + `CDC-ACM` serial for phones and laptops.
   - `device_hid_kvm`: `USBHIDKeyboard` + `CDC-ACM` for BIOS / GRUB keystroke injection (`hid_type`).
-- **Dual security tiers:** `high_permanent` (`ssh-ed25519` public keys only; passwords and web terminal off) or `gobag_rescue` (Ed25519 keys + salted `PBKDF2-HMAC-SHA256` `admin` password + optional 6–8 digit `smarthands` PIN + offline browser rescue terminal).
+- **Dual security tiers:** `high_permanent` (`ssh-ed25519` public keys only; passwords and web terminal off) or `gobag_rescue` (Ed25519 keys + salted `PBKDF2-HMAC-SHA256` `admin` password + optional 6–8 digit `smarthands` PIN + web page).
 - **90-second transactional `Commit-Confirm`** (`stage_config` / `confirm_config` automatic rollback to `cfg_known_good`) and **10-second `BOOT` anti-theft wipe** (clears NVS keys/settings and the `LittleFS` flight-recorder log; guarded against pins held low at power-up; short `<2.5 s` press opens a 60 s USB re-provisioning window).
 
 ### Status line (`WLCINFO?` and BLE `…0003`)
@@ -74,11 +74,29 @@ Press **Ctrl-]**, then one key:
 |---|---|
 | `1` to `9` | Switch to that port. The welcome lines name the ports |
 | `b` | Send a break of 250 ms |
-| `l` | Show the end of the log |
+| `l` | Show the end of the log. Only for the owner |
 | `i` | Blink the light for 10 seconds |
 | `v` | Lock of the board's screen: a new PIN, or no lock. Only on boards with a screen, and only for the owner |
 | `q` | End the session |
 | Ctrl-] again | Send Ctrl-] itself to the equipment |
+
+## The web page
+
+`https://` and the board's address: `198.18.42.1` over USB, `192.168.4.1` on its own hotspot, or its address on your Wi-Fi. It needs an admin password or a helper PIN, so it is only there with the security level `gobag_rescue` and `web_console_enabled`. It loads nothing from the internet. The ESP32-C5 build has no web page: its program memory is too small for it.
+
+- **Ports** are tabs. You type straight into the terminal; colours and cursor keys work, also on a phone.
+- **Speed** shows what the port really uses. A change holds until the board restarts, or for good.
+- **Settings**, for the owner: the lock of the screen, the name, speeds after a restart, passwords. They are kept at once and do not cut a connection. A change of the Wi-Fi or the USB mode is not offered here.
+- **A helper** uses the ports, and sees neither settings nor log.
+
+**Your browser warns you the first time.** The board makes its certificate itself, because no public authority gives one to a board without a public address. The connection is encrypted all the same. To be sure that it is your board, compare the SHA-256 fingerprint in the browser's certificate view with the one the board tells:
+
+- on its screen: More > Device info
+- with SSH: `ssh admin@<address> "wlc-console-ctl '{\"cmd\":\"info\"}'"`, field `web_certificate_sha256`
+
+The certificate stays the same until the board is wiped. Without encryption (`http://`) the board only sends the browser to the encrypted page and takes no password there.
+
+Up to three pages can be open at once. After changing a file below `web/`, run `scripts/make_web_assets.py`.
 
 ## State and what was tested on real hardware
 

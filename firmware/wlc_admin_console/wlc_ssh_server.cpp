@@ -1792,7 +1792,7 @@ bool SshServer::start(const std::string& bind_ip, uint16_t port) {
         vTaskDelete(nullptr);
       },
       "wlc_ssh_srv",
-      6144,
+      WLC_TARGET_S3 ? 3584 : 6144,  // measured on the S3: 1.4 KB
       this,
       4,
       &th);
@@ -1893,7 +1893,7 @@ void SshServer::accept_loop() {
               vTaskDelete(nullptr);
             },
             "wlc_ssh_cli",
-            10240,
+            WLC_TARGET_S3 ? 8704 : 10240,  // measured on the S3: 6.7 KB
             arg,
             4,
             nullptr) != pdPASS) {

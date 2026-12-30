@@ -7,6 +7,7 @@
 #include "wlc_wireless.h"
 #include "wlc_ble_frag.h"
 #include "wlc_ui.h"
+#include "wlc_ui.h"
 #include "wlc_usb_s3.h"
 #include "wlc_web_server.h"
 #include "src/boards/wlc_board.h"
@@ -503,7 +504,8 @@ struct BleWorkItem {
   BleWorkKind kind;
   std::string raw;
 };
-constexpr uint32_t kBleWorkerStackBytes = 16384;
+// Measured on the S3: 5.8 KB for sign-in, a whole setup and the log. The C5 was not measured.
+constexpr uint32_t kBleWorkerStackBytes = WLC_TARGET_S3 ? 9216 : 16384;
 constexpr UBaseType_t kBleWorkQueueDepth = 8;
 
 void ble_worker_task(void*) {
@@ -588,7 +590,7 @@ void WirelessSubsystem::begin(ConfigStore* cfg, SerialMux* mux, FlightRecorder* 
   web.rate_limiter = rate_limiter;
   web.on_renamed = [this]() { rename_wanted_ = true; };
   web.restart = restart_;
-  web.has_screen = WLC_TARGET_S3 && WLC_HAS_SCREEN;
+  web.has_screen = WLC_HAS_UI == 1;
   g_wl.web.begin(std::move(web));
 
   if (mux_) {
@@ -811,9 +813,8 @@ void WirelessSubsystem::update_web_server(bool usb_net_up) {
                     c.web_console_enabled &&
                     (c.deployment_mode == "hotspot" || c.deployment_mode == "lan_oob" || usb_net_up);
 
-  if (should_run == web_server_running()) return;
-  if (should_run) web_server_start(&g_wl.web, cfg_);
-  else web_server_stop();
+  // Settings change in many tasks. Only poll() starts and stops the server, because it also uses it.
+  web_wanted_ = should_run;
 }
 
 void WirelessSubsystem::trigger_identify(uint32_t duration_ms) {
@@ -890,6 +891,15 @@ void WirelessSubsystem::update_led(uint64_t now_ms) {
 }
 
 void WirelessSubsystem::poll(uint64_t now_ms) {
+  if (web_wanted_ != web_server_running() && now_ms >= web_try_ms_) {
+    web_try_ms_ = now_ms + 10000;  // if it does not start, again in ten seconds
+    if (web_wanted_) {
+      web_server_start(&g_wl.web, cfg_);
+    } else {
+      web_server_stop();
+      web_try_ms_ = 0;
+    }
+  }
   web_server_poll(now_ms);
   if (rename_wanted_.exchange(false)) {
     update_ble_name();

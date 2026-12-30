@@ -192,6 +192,7 @@ WebReply WebApi::state(const Session& s) {
     JsonValue o = JsonValue::make_object();
     o.set("screen_lock", JsonValue::make_string(c.screen_lock.empty() ? "unset" : c.screen_lock));
     o.set("pin_set", JsonValue::make_bool(!c.screen_pin_hash.empty()));
+    o.set("helper", JsonValue::make_bool(c.smarthands_enabled && !c.smarthands_pw_hash.empty()));
     o.set("firmware", JsonValue::make_string(WLC_FW_VERSION));
     o.set("serial", JsonValue::make_string(device_serial_hex()));
     o.set("certificate", JsonValue::make_string(certificate()));
