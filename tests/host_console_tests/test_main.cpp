@@ -1880,6 +1880,48 @@ void test_port_leaves_while_in_use() {
   }
 }
 
+void test_ssh_waits_for_a_free_place() {
+  std::cout << "[TEST] A fourth SSH visitor waits for a session that is just ending..." << std::endl;
+  MemoryKvBackend kv;
+  ConfigStore cfg(&kv, nullptr);
+  EXPECT_TRUE(cfg.load(100));
+  SerialMux mux(nullptr);
+  ControlRpc rpc(&cfg, &mux, nullptr);
+  LoginRateLimiter rl;
+  SshServer ssh(SshServerDeps{&cfg, &mux, nullptr, &rpc, &rl, nullptr});
+  EXPECT_TRUE(ssh.start("127.0.0.1", 0));
+  auto visit = [&]() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(ssh.bound_port());
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    EXPECT_EQ(::connect(fd, reinterpret_cast<struct sockaddr*>(&a), sizeof(a)), 0);
+    struct timeval tv{6, 0};
+    ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    return fd;
+  };
+  auto greeted = [](int fd) { char b[8] = ""; return ::recv(fd, b, sizeof(b), 0) == 8 && std::string(b, 8) == "SSH-2.0-"; };
+  int first[3];
+  for (int& fd : first) {
+    fd = visit();
+    EXPECT_TRUE(greeted(fd));
+  }
+  const int fourth = visit();
+  std::thread leaves([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    ::close(first[0]);
+  });
+  EXPECT_TRUE(greeted(fourth));
+  leaves.join();
+  const int fifth = visit();  // nobody leaves: turned away after three seconds, not kept forever
+  const uint64_t t0 = monotonic_ms();
+  EXPECT_TRUE(!greeted(fifth));
+  EXPECT_TRUE(monotonic_ms() - t0 < 5000);
+  for (int fd : {first[1], first[2], fourth, fifth}) ::close(fd);
+  ssh.stop();
+}
+
 void test_web_page() {
   std::cout << "[TEST] Web page: sign-in, sessions, rights, settings, and text between ports and pages..." << std::endl;
   MemoryKvBackend kv;
@@ -2732,6 +2774,7 @@ int main() {
   test_rx_listener_is_finished_when_removed();
   test_ssh_menu_ports_and_screen_lock();
   test_web_page();
+  test_ssh_waits_for_a_free_place();
   test_port_leaves_while_in_use();
   test_multitask_lock_hierarchy_and_concurrency();
   test_rate_limiter_eviction_and_ble_verify_reset();

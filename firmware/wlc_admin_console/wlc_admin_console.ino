@@ -444,9 +444,10 @@ void poll_boot_button(uint64_t now_ms) {
 
 void setup() {
 #if WLC_TARGET_S3
-  // Ordinary allocations over 256 bytes go to PSRAM first, so internal RAM stays free for
-  // Bluetooth, Wi-Fi, USB, several SSH sessions and display DMA.
-  heap_caps_malloc_extmem_enable(256);
+  // Ordinary allocations over 64 bytes go to PSRAM first, so internal RAM stays free for
+  // Bluetooth, Wi-Fi, USB, several SSH sessions and display DMA. Most pieces of a JSON answer are
+  // between 100 and 200 bytes, so a higher limit would keep them all in internal RAM.
+  heap_caps_malloc_extmem_enable(64);
 #endif
   web_server_use_psram();
 #if WLC_SCREEN_DEBUG

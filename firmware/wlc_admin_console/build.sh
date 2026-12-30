@@ -23,7 +23,8 @@ TARGET="${1:-all}"
 S3_FQBN="esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom,USBMode=default,CDCOnBoot=default"
 # ESP32-S3 USB: route TinyUSB control replies through wlc_usb_s3.cpp so the CDC-NCM
 # NTB parameters satisfy Windows 11 usbncm.sys (KB5124008). See __wrap_tud_control_xfer.
-S3_LDFLAGS="-Wl,--wrap=tud_control_xfer"
+# The USB interrupt gets the lock it misses there (USB network stopped sending): __wrap_esp_intr_alloc.
+S3_LDFLAGS="-Wl,--wrap=tud_control_xfer -Wl,--wrap=esp_intr_alloc"
 
 # compile <output folder> <fqbn> [more arduino-cli arguments]; EXTRA_FLAGS go to every compiler
 compile() (

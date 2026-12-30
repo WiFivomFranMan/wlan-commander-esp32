@@ -20,6 +20,7 @@
 #include <USBHIDKeyboard.h>
 #include <esp32-hal-tinyusb.h>
 #include <esp_efuse.h>
+#include <esp_intr_alloc.h>
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <esp_netif_defaults.h>
@@ -29,6 +30,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <dhcpserver/dhcpserver.h>
+#include <soc/interrupts.h>
 #include <lwip/ip4_addr.h>
 
 extern "C" {
@@ -669,6 +671,7 @@ struct NcmState {
 };
 
 NcmState g_ncm;
+bool g_usb_is_device = false;  // the USB host has an interrupt of its own, which needs no help
 USBCDC* g_usb_cdc = nullptr;
 USBHIDKeyboard* g_usb_hid = nullptr;
 std::string g_cdc_line_buf;
@@ -872,20 +875,38 @@ bool __wrap_tud_control_xfer(uint8_t rhport, tusb_control_request_t const* reque
   return __real_tud_control_xfer(rhport, request, buffer, len);
 }
 
-bool tud_network_recv_cb(const uint8_t* src, uint16_t size) {
-  if (!g_ncm.netif || !src || size == 0) {
-    tud_network_recv_renew();
-    return false;
+// USB network fix: the interrupt of the TinyUSB in the ESP32 core changes the register DIEPEMPMSK (and
+// others) without the lock that dcd_edpt_xfer() holds on the other core. When both do it at the same
+// moment, the bit that keeps a transfer going is lost: the transfer never ends, and nothing is sent
+// over that endpoint until a restart. Upstream repaired it in PR #4013 (2026-09-28). Until the core
+// has it, the S3 builds link with -Wl,--wrap=esp_intr_alloc, and the USB interrupt runs with the lock.
+esp_err_t __real_esp_intr_alloc(int source, int flags, intr_handler_t handler, void* arg, intr_handle_t* handle);
+
+static intr_handler_t g_usb_isr = nullptr;
+
+static void usb_isr_with_lock(void* arg) {
+  usbd_spin_lock(true);
+  g_usb_isr(arg);
+  usbd_spin_unlock(true);
+}
+
+esp_err_t __wrap_esp_intr_alloc(int source, int flags, intr_handler_t handler, void* arg, intr_handle_t* handle) {
+  if (source == ETS_USB_INTR_SOURCE && g_usb_is_device && handler) {
+    g_usb_isr = handler;
+    handler = usb_isr_with_lock;
   }
-  void* copy = malloc(size);
-  if (!copy) {
+  return __real_esp_intr_alloc(source, flags, handler, arg, handle);
+}
+
+// Always true: the packet is done with. False would mean "hand me the same one again".
+bool tud_network_recv_cb(const uint8_t* src, uint16_t size) {
+  void* copy = g_ncm.netif && src && size ? malloc(size) : nullptr;
+  if (!copy) {  // dropped; TCP sends it again
     tud_network_recv_renew();
-    return false;
+    return true;
   }
   std::memcpy(copy, src, size);
-  if (esp_netif_receive(g_ncm.netif, copy, size, nullptr) != ESP_OK) {
-    free(copy);
-  }
+  esp_netif_receive(g_ncm.netif, copy, size, nullptr);  // frees the copy, also when it fails
   tud_network_recv_renew();
   return true;
 }
@@ -934,6 +955,7 @@ bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlR
   }
 
   if (usb_role == "device_composite") {
+    g_usb_is_device = true;
 #if WLC_USB_NETWORK
     esp_netif_init();
     init_ncm_netif();
@@ -957,6 +979,7 @@ bool UsbSubsystemS3::begin(const std::string& usb_role, SerialMux* mux, ControlR
   }
 
   if (usb_role == "device_hid_kvm") {
+    g_usb_is_device = true;
     g_usb_cdc = new USBCDC(0);
     g_usb_hid = new USBHIDKeyboard();
     g_usb_hid->begin();

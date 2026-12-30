@@ -6,7 +6,12 @@
 
 #include "wlc_ssh_server.h"
 
+#if WLC_TARGET_S3
+#include <esp_heap_caps.h>
+#endif
+
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
@@ -1846,6 +1851,28 @@ void SshServer::handle_client_socket(int client_fd, std::string peer_ip) {
   active_sessions_.fetch_sub(1);
 }
 
+#if WLC_TARGET_S3
+constexpr uint32_t kSessionStack = 8704;  // measured: 6.7 KB
+// Internal memory that Wi-Fi, Bluetooth and the web page need for themselves at a busy moment.
+constexpr size_t kReserveBytes = 13 * 1024;
+
+// The stack of a session that has just ended comes back a little later. So a visitor who comes in a
+// busy moment waits for room instead of taking the last memory from the others.
+static bool wait_for_room(const std::atomic<bool>& running) {
+  for (int i = 0; i < 80 && running.load(); i++) {
+    if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= kSessionStack + kReserveBytes &&
+        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= kSessionStack + 512) {
+      return true;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  return false;
+}
+#elif !WLC_TARGET_HOST
+constexpr uint32_t kSessionStack = 10240;
+static bool wait_for_room(const std::atomic<bool>&) { return true; }
+#endif
+
 void SshServer::accept_loop() {
   while (running_.load()) {
     int lfd = listen_fd_.load();
@@ -1863,6 +1890,11 @@ void SshServer::accept_loop() {
     int cfd = ::accept(lfd, reinterpret_cast<struct sockaddr*>(&peer), &plen);
     if (cfd < 0) continue;
 
+    // A session that is just ending needs a moment, and programs come back at once: wait for its place
+    // instead of turning them away. Others wait meanwhile in the queue of the listening socket.
+    for (int i = 0; i < 60 && active_sessions_.load() >= kMaxConcurrentSessions && running_.load(); i++) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
     if (active_sessions_.load() >= kMaxConcurrentSessions) {
       close_sock(cfd);
       continue;
@@ -1881,6 +1913,11 @@ void SshServer::accept_loop() {
       handle_client_socket(cfd, peer_ip);
     });
 #else
+    if (!wait_for_room(running_)) {
+      close_sock(cfd);
+      active_sessions_.fetch_sub(1);
+      continue;
+    }
     auto* arg = new std::pair<SshServer*, std::pair<int, std::string>>(this, {cfd, peer_ip});
     if (xTaskCreate(
             [](void* p) {
@@ -1893,7 +1930,7 @@ void SshServer::accept_loop() {
               vTaskDelete(nullptr);
             },
             "wlc_ssh_cli",
-            WLC_TARGET_S3 ? 8704 : 10240,  // measured on the S3: 6.7 KB
+            kSessionStack,
             arg,
             4,
             nullptr) != pdPASS) {

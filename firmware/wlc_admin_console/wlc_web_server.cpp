@@ -47,7 +47,7 @@ int random_for_tls(void*, unsigned char* out, size_t n) {
 
 void* big_calloc(size_t n, size_t size) {
   const size_t bytes = n * size;
-  void* p = bytes >= 512 ? heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
+  void* p = bytes >= 64 ? heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : nullptr;
   return p ? p : heap_caps_calloc(n, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
 
