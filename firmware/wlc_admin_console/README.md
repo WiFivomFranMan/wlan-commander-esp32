@@ -16,7 +16,7 @@ Out-of-band (OOB) serial console server, USB-C multi-cable multiplexer, Bluetoot
 ### Status line (`WLCINFO?` and BLE `…0003`)
 
 ```text
-fw=dev0004 product=esp32-s3-console version=2026.12.19+dev0004 serial=001122334455 mode=usb_ble sec=high_permanent prov=1 ports=2 mesh=0 pending_confirm=0 log_bytes=0
+fw=dev0006 product=esp32-s3-console version=2026.12.19+dev0006 serial=001122334455 mode=usb_ble sec=high_permanent prov=1 ports=2 mesh=0 pending_confirm=0 log_bytes=0
 ```
 
 `prov=1` marks a provisioned board so the browser installer warns before a full flash erase deletes NVS host keys and settings.
@@ -68,16 +68,18 @@ Boards with a touch screen have their own targets and need `lvgl@9.5.0`: see [bo
 
 ## State and what was tested on real hardware
 
-**State:** Beta (`2026.12.19+dev0004`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0004/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
+**State:** Beta (`2026.12.19+dev0006`). Live on `wlancommander.com` (`/sensors/esp32-s3/flash/`, `/firmware/esp32-s3/2026.12.19-dev0006/`, and `releases.json` under `esp32-s3-console`). **No GitHub release has been published yet.**
 
-The source here is newer than that version. It has run on the [Waveshare board with a screen](../../boards/waveshare-s3-touch-lcd-3.5/README.md) and on an ESP32-S3 N16R8 without one. The real-hardware list below is for the released version and older ones.
+It is built from commit `86a0cab`. There is no released firmware for boards with a screen.
 
 *(An open branch, `feature/console-auto-baud`, contains work-in-progress serial line-speed detection and is not merged or reviewed.)*
 
 - **Tested on real ESP32-S3 N16R8 hardware:**
   - Bluetooth LE from an Android phone: provisioning/settings changes, port settings, flight-recorder log, and reaching a live server console login prompt.
-  - Wired USB-C (`device_composite` CDC-NCM), SSH at `198.18.42.1` from a computer.
-  - Rescue SoftAP hotspot, SSH at `192.168.4.1` from a computer.
+  - Wired USB-C (`device_composite` CDC-NCM), SSH at `198.18.42.1` from a computer, with an earlier version.
+  - Rescue SoftAP hotspot, SSH at `192.168.4.1` from a computer, three sessions at once.
+  - The Android app over the hotspot (from an emulator): pairing file, ports, typing, saving a setting.
+  - Update from `dev0004` and back; the setup page from an empty board to the pairing file; the undo of a change after 90 seconds; admin password and helper PIN.
   - Boot-button power-up hold guard (`WLC_BOOT_HELD_AT_POWERUP`) and `prov=0/1` status reporting.
 - **Tested on host simulation (`tests/host_console_tests` and `web-installer/tests`):** 1,276/1,276 firmware unit and OpenSSH integration checks (including `Ctrl-]` menu, `exec picocom --baud ...`, `WLC-BLE-FRAG-v1` reassembly, and WebSerial provisioning contract).
 - **Never tried on real hardware:**
