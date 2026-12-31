@@ -17,6 +17,7 @@
 #include <Wire.h>
 #include <driver/spi_master.h>
 #include <esp_lcd_panel_io.h>
+#include <esp_system.h>
 #include <freertos/semphr.h>
 
 #include "../common/es8311_sound.h"
@@ -90,7 +91,7 @@ class Waveshare35 : public Driver {
     power_ok_ = begin_power();
     if (expander) {  // one line resets the panel and the touch chip
       expander_bit(kExpReset, false);
-      delay(20);
+      delay(100);  // as in Waveshare's factory firmware
       expander_bit(kExpReset, true);
       delay(150);
     }
@@ -205,7 +206,7 @@ class Waveshare35 : public Driver {
     spi_bus_config_t bus{};
     bus.sclk_io_num = kLcdClk;
     bus.mosi_io_num = kLcdMosi;
-    bus.miso_io_num = kLcdMiso;
+    bus.miso_io_num = -1;  // write only, as in Waveshare's factory firmware
     bus.quadwp_io_num = bus.quadhd_io_num = -1;
     bus.max_transfer_sz = 32768;
     if (!drawn_ || spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return false;
@@ -222,6 +223,15 @@ class Waveshare35 : public Driver {
       return woken == pdTRUE;
     };
     if (esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)SPI2_HOST, &cfg, &io_) != ESP_OK) return false;
+    // why: after a power-on the panel stays black (backlight on, no picture) on at least one board.
+    // Waveshare's factory firmware restarts once at this point after a power-on (soft_reset_once),
+    // then resets the panel by command before its setup. Do the same.
+    if (esp_reset_reason() == ESP_RST_POWERON) {
+      delay(50);
+      esp_restart();
+    }
+    esp_lcd_panel_io_tx_param(io_, 0x01, nullptr, 0);  // software reset
+    delay(120);
     for (const auto& c : kPanelInit) {
       if (esp_lcd_panel_io_tx_param(io_, c.cmd, c.data, c.len) != ESP_OK) return false;
       if (c.delay_ms) delay(c.delay_ms);
