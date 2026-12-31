@@ -76,7 +76,7 @@ Press **Ctrl-]**, then one key. The item `v`, and the names of the ports in the 
 |---|---|
 | `1` to `9` | Switch to that port. The welcome lines name the ports |
 | `b` | Send a break of 250 ms |
-| `l` | Show the end of the log |
+| `l` | Show the end of the log. In this source only for the owner; in `2026.12.19+dev0006` also for a helper |
 | `i` | Blink the light for 10 seconds |
 | `v` | In work: lock of the board's screen: a new PIN, or no lock. Only on boards with a screen, and only for the owner |
 | `q` | End the session |
@@ -109,6 +109,12 @@ Up to three pages can be open at once. After changing a file below `web/`, run `
 It is built from commit `86a0cab`. There is no released firmware for boards with a screen.
 
 *(An open branch, `feature/console-auto-baud`, contains work-in-progress serial line-speed detection and is not merged or reviewed.)*
+
+**Known problems of the released firmware `2026.12.19+dev0006`:**
+
+- The network over the USB cable can stop when many connections run at once. A restart helps. Use one connection at a time over the cable.
+- The board's own web page is not encrypted. It is on if *Allow a console page in the browser* was ticked in the setup. Open it only over the cable or the board's hotspot, not in a network you share with others.
+- A helper with the PIN can also read the board's log, which keeps what the serial ports received. If you do not want that, set no helper PIN.
 
 - **Tested on real ESP32-S3 N16R8 hardware:**
   - Bluetooth LE from an Android phone: provisioning/settings changes, port settings, flight-recorder log, and reaching a live server console login prompt.
