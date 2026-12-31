@@ -78,7 +78,7 @@ On a board that is not set up yet, the screen is open to everybody. It shows the
 
 ## Case
 
-[hardware/waveshare-s3-touch-lcd-3.5-case](../../hardware/waveshare-s3-touch-lcd-3.5-case/), for the board, two MAX3232 modules and a battery. Not printed yet.
+[hardware/waveshare-s3-touch-lcd-3.5-case](../../hardware/waveshare-s3-touch-lcd-3.5-case/), for the board, two MAX3232 modules and a battery. Design R2.3: printed, and it closes with everything inside.
 
 ## Credits
 

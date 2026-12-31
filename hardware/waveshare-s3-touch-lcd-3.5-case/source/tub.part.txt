@@ -127,24 +127,19 @@ part "Back shell" {
 
   // Four M2.5 screws close the case, two at each end.
   param screw_z = 21.6 mm in 21..22 mm "Height of the closing screws"
-  let screw_usb = -42.6 mm
+  // why: all four screws go into heat-set inserts in the cover's tabs. The USB-end tabs take the
+  // place of the old screw blocks, and their screws sit 0.4 toward the screen and 0.6 lower, so
+  // the inserts have plastic on every side.
+  let screw_usb = -43 mm
+  let screw_z_usb = 21 mm
   let screw_db = 58.6 mm
-  // Blocks in the USB corners. The cover's tongues drop in between them and the side walls. Each
-  // screw goes through the wall and the tongue, and cuts its own thread in the block.
-  sketch block_plan on xy(1 mm) { blocks = rect(5.2 mm, 6.5 mm, center: [28.1 mm, -43.35 mm]) + rect(5.2 mm, 6.5 mm, center: [-28.1 mm, -43.35 mm]) }
-  screw_blocks = extrude(block_plan, 23.3 mm)
-  param pilot_d = 2.1 mm in 2..2.3 mm "Hole that the USB-end screws cut into"
-  sketch pilot_right_plan on yz(30.8 mm) { pilot = circle(d: pilot_d, center: [screw_usb, screw_z]) }
-  pilot_right = cut(pilot_right_plan, depth: 4.4 mm)
-  sketch pilot_left_plan on yz(-26.4 mm) { pilot = circle(d: pilot_d, center: [screw_usb, screw_z]) }
-  pilot_left = cut(pilot_left_plan, depth: 4.4 mm)
-  screw_right = hole(outside.right, at: [[screw_usb, screw_z], [screw_db, screw_z]], d: 2.9 mm, countersink_d: 5.2 mm, depth: 2.6 mm)
-  screw_left = hole(outside.left, at: [[-screw_usb, screw_z], [-screw_db, screw_z]], d: 2.9 mm, countersink_d: 5.2 mm, depth: 2.6 mm)
+  screw_right = hole(outside.right, at: [[screw_usb, screw_z_usb], [screw_db, screw_z]], d: 2.9 mm, countersink_d: 5.2 mm, depth: 2.6 mm)
+  screw_left = hole(outside.left, at: [[-screw_usb, screw_z_usb], [-screw_db, screw_z]], d: 2.9 mm, countersink_d: 5.2 mm, depth: 2.6 mm)
 
   frame print_bed = place(outside.bottom, at: [0, 0])
   frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
-  frame screw_r1 = place(outside.right, at: [screw_usb, screw_z])
+  frame screw_r1 = place(outside.right, at: [screw_usb, screw_z_usb])
   frame screw_r2 = place(outside.right, at: [screw_db, screw_z])
-  frame screw_l1 = place(outside.left, at: [-screw_usb, screw_z])
+  frame screw_l1 = place(outside.left, at: [-screw_usb, screw_z_usb])
   frame screw_l2 = place(outside.left, at: [-screw_db, screw_z])
 }
