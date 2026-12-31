@@ -61,19 +61,64 @@ part "Front cover" {
   front_grab = extrude(grab_plan, 1.3 mm, down: true)
 
   // Two tabs with heat-set inserts hang beside the MAX3232 boards.
-  sketch tab_plan on xy(top_z - 1.6 mm) { tabs = rect(4.4 mm, 7 mm, center: [30.4 mm, 58.6 mm]) + rect(4.4 mm, 7 mm, center: [-30.4 mm, 58.6 mm]) }
-  db9_tabs = extrude(tab_plan, top_z - 1.6 mm - 18 mm, down: true)
-  // Two thin tongues at the USB end. They slide down past the glass, and the screws pin them.
-  sketch tongue_plan on xy(rim_z + 0.1 mm) { tongues = rect(1.6 mm, 5 mm, center: [31.75 mm, tub.screw_usb]) + rect(1.6 mm, 5 mm, center: [-31.75 mm, tub.screw_usb]) }
-  tongues = extrude(tongue_plan, 8.1 mm, down: true)
-  sketch pin_plan on yz(35 mm) { pins = circle(d: 2.9 mm, center: [tub.screw_usb, tub.screw_z]) }
-  pin_holes = cut(pin_plan, depth: 70 mm)
+  // why: the 4.4 x 7 tabs were weak. 5.2 thick leaves 0.7 behind the 4.5 deep insert hole, and the
+  // extra length goes toward the screen, away from the DB9 bodies.
+  sketch tab_plan on xy(top_z - 1.5 mm) { tabs = rect(5.2 mm, 9.5 mm, center: [30 mm, 57.35 mm]) + rect(5.2 mm, 9.5 mm, center: [-30 mm, 57.35 mm]) }
+  db9_tabs = extrude(tab_plan, top_z - 1.5 mm - 18 mm, down: true)
+  // Gussets on the inner face, where each tab meets the cover: 3 out, 4.1 down.
+  sketch gusset_r_plan on xz(-52.6 mm) { gusset = polygon([[27.4 mm, 29 mm], [24.4 mm, 29 mm], [27.4 mm, 24.9 mm]]) }
+  gusset_r = extrude(gusset_r_plan, 9.5 mm, down: true)
+  sketch gusset_l_plan on xz(-52.6 mm) { gusset = polygon([[-27.4 mm, 29 mm], [-24.4 mm, 29 mm], [-27.4 mm, 24.9 mm]]) }
+  gusset_l = extrude(gusset_l_plan, 9.5 mm, down: true)
+  // why: two more tabs with heat-set inserts at the USB end, so all four screws go into inserts.
+  // They fill the corners where the back shell's screw blocks were.
+  // why: top at 24.3 and screen side at y -40.1, as the old blocks, keep 1.1 from the screen module.
+  sketch usb_tab_plan on xy(24.3 mm) { tabs = rect(5.95 mm, 6 mm, center: [29.575 mm, -43.1 mm]) + rect(5.95 mm, 6 mm, center: [-29.575 mm, -43.1 mm]) }
+  usb_tabs = extrude(usb_tab_plan, 9.3 mm, down: true)
+  // why: a 1.6 neck was too weak on the test print. In Waveshare's 3D file the LCD panel ends at
+  // x 27.28 over these corners and the glass starts at z 28.2, so the neck can be 4.15 wide and
+  // reach z 27.1, 1.1 from both, and grow into the cover's frame at the glass pocket wall.
+  sketch usb_neck_plan on xy(27.1 mm) { necks = rect(4.15 mm, 6 mm, center: [30.475 mm, -43.1 mm]) + rect(4.15 mm, 6 mm, center: [-30.475 mm, -43.1 mm]) }
+  usb_necks = extrude(usb_neck_plan, 2.8 mm, down: true)
+  // The neck runs on to the alignment rim, so the two brace each other.
+  sketch usb_link_plan on xy(rim_z + 0.05 mm) { links = rect(1.55 mm, 2.1 mm, center: [31.775 mm, -39.05 mm]) + rect(1.55 mm, 2.1 mm, center: [-31.775 mm, -39.05 mm]) }
+  usb_links = extrude(usb_link_plan, 1.65 mm, down: true)
+  // why: a tie bar between the free ends of the two USB-end tabs, so they brace each other. It
+  // keeps 1.1 from the board's edge and its USB-C socket, stays below the LED and microphone holes
+  // (z 21.1), and has a gap for the plug, which is 3 mm thicker underneath.
+  sketch usb_tie_plan on xy(19 mm) { tie = rect(53.2 mm, 5 mm, center: [0, -43.6 mm]) }
+  usb_tie = extrude(usb_tie_plan, 4 mm, down: true)
+  sketch usb_tie_under_plan on xy(15 mm) { under = rect(18.8 mm, 5 mm, center: [0, -43.6 mm]) }
+  usb_tie_under = extrude(usb_tie_under_plan, 2 mm, down: true)
+  sketch usb_plug_gap_plan on xy(rim_z) { gap = rect(14.8 mm, 5.2 mm, center: [0, -43.6 mm]) }
+  usb_plug_gap = cut(usb_plug_gap_plan, depth: rim_z - 16 mm)
+  // Clear of the back shell's 2.1 inside corners by 0.2.
+  sketch usb_relief_plan on xy(rim_z) {
+    right = rect(3.3 mm, 3.6 mm, center: [32.35 mm, -46.2 mm]) - circle(d: 3.8 mm, center: [30.7 mm, -44.4 mm])
+    left = rect(3.3 mm, 3.6 mm, center: [-32.35 mm, -46.2 mm]) - circle(d: 3.8 mm, center: [-30.7 mm, -44.4 mm])
+  }
+  usb_relief = cut(usb_relief_plan, depth: 16 mm)
+  frame insert_r1 = place(origin: [32.55 mm, tub.screw_usb, tub.screw_z_usb], z: [1, 0, 0], x: [0, 1, 0])
+  frame insert_l1 = place(origin: [-32.55 mm, tub.screw_usb, tub.screw_z_usb], z: [-1, 0, 0], x: [0, -1, 0])
   frame insert_r2 = place(origin: [32.6 mm, tub.screw_db, tub.screw_z], z: [1, 0, 0], x: [0, 1, 0])
   frame insert_l2 = place(origin: [-32.6 mm, tub.screw_db, tub.screw_z], z: [-1, 0, 0], x: [0, -1, 0])
+  sketch insert_r1_plan on insert_r1 { hole = circle(d: insert_d) }
+  insert_hole_r1 = cut(insert_r1_plan, depth: 4.5 mm)
+  sketch insert_l1_plan on insert_l1 { hole = circle(d: insert_d) }
+  insert_hole_l1 = cut(insert_l1_plan, depth: 4.5 mm)
   sketch insert_r2_plan on insert_r2 { hole = circle(d: insert_d) }
   insert_hole_r2 = cut(insert_r2_plan, depth: 4.5 mm)
   sketch insert_l2_plan on insert_l2 { hole = circle(d: insert_d) }
   insert_hole_l2 = cut(insert_l2_plan, depth: 4.5 mm)
+  // why: an M2.5 x 8 screw runs about 1 mm past the insert, so each tab has a screw hole behind it.
+  sketch clear_r1_plan on insert_r1 { hole = circle(d: 2.9 mm) }
+  clear_r1 = cut(clear_r1_plan, depth: 5.65 mm)
+  sketch clear_l1_plan on insert_l1 { hole = circle(d: 2.9 mm) }
+  clear_l1 = cut(clear_l1_plan, depth: 5.65 mm)
+  sketch clear_r2_plan on insert_r2 { hole = circle(d: 2.9 mm) }
+  clear_r2 = cut(clear_r2_plan, depth: 5.7 mm)
+  sketch clear_l2_plan on insert_l2 { hole = circle(d: 2.9 mm) }
+  clear_l2 = cut(clear_l2_plan, depth: 5.7 mm)
 
   // Names of the ports and buttons. They read upright with the DB9 ports on the left.
   sketch words_plan on outside.top {

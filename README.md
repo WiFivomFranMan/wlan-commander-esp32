@@ -46,7 +46,7 @@ Out-of-band serial console server (`wlc_admin_console`) for 16 MB ESP32-S3 N16R8
 - Also for boards with a touch screen, which you build yourself: [`boards/`](boards/README.md)
 - Setup and connection walkthrough: <https://wlancommander.com/guides/serial-console/>
 - Printed case, with its source: [`hardware/s3-console-case/`](hardware/s3-console-case/README.md)
-- Handheld case for the Waveshare 3.5 inch S3 board with two serial ports, not printed yet: [`hardware/waveshare-s3-touch-lcd-3.5-case/`](hardware/waveshare-s3-touch-lcd-3.5-case/README.md)
+- Handheld case for the Waveshare 3.5 inch S3 board with two serial ports, R2.3, printed and fitted: [`hardware/waveshare-s3-touch-lcd-3.5-case/`](hardware/waveshare-s3-touch-lcd-3.5-case/README.md)
 
 ---
 
