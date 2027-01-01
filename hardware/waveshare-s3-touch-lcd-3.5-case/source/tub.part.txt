@@ -102,7 +102,9 @@ part "Back shell" {
   // PWR, RESET and BOOT are springy strips in the side wall. They stay at the back shell so the
   // glass can pass them when the screen goes in.
   param button_t = 1.2 mm in 0.8..1.6 mm "Button strip thickness"
-  sketch button_thin_plan on xy(rim_z) { thin = rect(half_out - button_t - half_in + 0.1 mm, 26.2 mm, center: [(half_out - button_t + half_in - 0.1 mm) / 2, -16.5 mm]) }
+  // why: the strips are the inner part of the wall, so the buttons sit in a pocket. Laid on this
+  // side, the case rests on the wall around the pocket, not on the buttons.
+  sketch button_thin_plan on xy(rim_z) { thin = rect(half_out + 0.1 mm - half_in - button_t, 26.2 mm, center: [(half_out + 0.1 mm + half_in + button_t) / 2, -16.5 mm]) }
   button_thinning = cut(button_thin_plan, depth: 21 mm)
   sketch button_slit_plan on yz(half_out + 0.1 mm) {
     slits = repeat(rect(0.7 mm, 21.1 mm, center: [0, 15.55 mm]), at: [[-29.25 mm, 0], [-20.75 mm, 0], [-12.25 mm, 0], [-3.75 mm, 0]])
@@ -110,16 +112,18 @@ part "Back shell" {
   }
   button_slits = cut(button_slit_plan, depth: 2.6 mm)
   // Stems reach to 0.3 from the switches on the screen board.
-  let stem = formula(t, is: polygon([[half_out - button_t + 0.1 mm, 21.4 mm], [27.15 mm, 21.4 mm], [27.15 mm, 19.6 mm], [half_out - button_t + 0.1 mm, 12.65 mm + t]]))
-  sketch stem_1_plan on xz(26.5 mm) { stem_1 = stem(0 mm) }
+  // Same tips as before; the stems start 1.2 further in, at the strips.
+  let stem = formula(t, is: polygon([[half_in + 0.1 mm, 21.4 mm], [27.15 mm, 21.4 mm], [27.15 mm, 19.6 mm], [half_in + 0.1 mm, 12.65 mm + t]]))
+  sketch stem_1_plan on xz(26.5 mm) { stem_1 = stem(1.2 mm) }
   stem_1 = extrude(stem_1_plan, 3 mm, down: true)
-  sketch stem_2_plan on xz(18 mm) { stem_2 = stem(0 mm) }
+  sketch stem_2_plan on xz(18 mm) { stem_2 = stem(1.2 mm) }
   stem_2 = extrude(stem_2_plan, 3 mm, down: true)
-  sketch stem_3_plan on xz(9.5 mm) { stem_3 = stem(0 mm) }
+  sketch stem_3_plan on xz(9.5 mm) { stem_3 = stem(1.2 mm) }
   stem_3 = extrude(stem_3_plan, 3 mm, down: true)
-  // Raised pads on PWR and BOOT. RESET stays flush, so it isn't pressed by accident.
-  sketch pad_mark_plan on yz(half_out - 0.2 mm) { marks = rect(5 mm, 7 mm, center: [-25 mm, 18.5 mm], corner: 2 mm) + rect(5 mm, 7 mm, center: [-8 mm, 18.5 mm], corner: 2 mm) }
-  button_pads = extrude(pad_mark_plan, 0.8 mm, draft: 30 deg)
+  // Raised pads on PWR and BOOT. RESET stays flush, so it isn't pressed by accident. Their tops
+  // stay 0.4 below the side of the case.
+  sketch pad_mark_plan on yz(half_in + button_t - 0.1 mm) { marks = rect(5 mm, 7 mm, center: [-25 mm, 18.5 mm], corner: 2 mm) + rect(5 mm, 7 mm, center: [-8 mm, 18.5 mm], corner: 2 mm) }
+  button_pads = extrude(pad_mark_plan, 0.9 mm, draft: 30 deg)
 
   // Vents beside the screen board, on the side with no buttons.
   sketch vent_plan on yz(-half_in + 0.2 mm) { vents = repeat(slot(from: [-29 mm, 9 mm], to: [-29 mm, 20 mm], width: 1.8 mm), at: row(from: [0, 0], to: [25 mm, 0], count: 6)) }
