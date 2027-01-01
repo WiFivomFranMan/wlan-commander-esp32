@@ -2,12 +2,12 @@
 
 A battery-powered case for a Waveshare ESP32-S3-Touch-LCD-3.5 and two MAX3232 modules: the touch screen on the front, USB-C at one end, two DB9 ports at the other. It is held sideways, with the DB9 ports on the left. A magnet ring in the back is meant to hold it to a rack.
 
-This is design R2.3, December 31, 2026. It is R2.2 with heat-set inserts for all four closing screws, stronger insert tabs, and a tie bar between the USB-end tabs, listed under [Changes from R2.2 to R2.3](#changes-from-r22-to-r23). **R2.3 is printed and fits: the case closes with everything inside.** The R2.2 files are in [this folder as of December 29, 2026](https://github.com/WiFivomFranMan/wlan-commander-esp32/tree/1c56d7158b0d5d8a7862fa104076fca0f3dee429/hardware/waveshare-s3-touch-lcd-3.5-case).
+This is design R2.4, December 31, 2026. It is R2.3 with the PWR, RST and BOOT buttons set into a pocket in the side, so they are not pressed when the case lies on that side: [Changes from R2.3 to R2.4](#changes-from-r23-to-r24). R2.3 is R2.2 with heat-set inserts for all four closing screws, stronger insert tabs and a tie bar between the USB-end tabs: [Changes from R2.2 to R2.3](#changes-from-r22-to-r23). **R2.3 is printed and fits: the case closes with everything inside. The R2.4 back shell is printed: the case closes with everything inside, the recessed buttons work well, and lying on that side no longer presses them.** The R2.3 files are in [this folder as of December 31, 2026](https://github.com/WiFivomFranMan/wlan-commander-esp32/tree/733e9e6eb3ee53f17ca81c0f9d399ca76677ea8e/hardware/waveshare-s3-touch-lcd-3.5-case). The R2.2 files are in [this folder as of December 29, 2026](https://github.com/WiFivomFranMan/wlan-commander-esp32/tree/1c56d7158b0d5d8a7862fa104076fca0f3dee429/hardware/waveshare-s3-touch-lcd-3.5-case).
 
 | Question | Answer |
 |---|---|
-| Printed? | R2.2 once. R2.3 twice: first with thinner USB-end necks and no tie bar, then the front cover as in these files. The tie bar printed cleanly with the supports set in the 3MF |
-| Does the board fit? | The four heat-set inserts went into the R2.3 front cover without trouble, and the screen board sat in it. In the second print the USB-end tabs, with the thicker necks and the tie bar, work well, the case closes with everything inside, and a USB-C cable plugs in past the tie bar. The magnet holds the closed case on an iPhone and on a steel table leg, and the printed buttons work well |
+| Printed? | R2.2 once. R2.3 twice: first with thinner USB-end necks and no tie bar, then the front cover as in these files. The tie bar printed cleanly with the supports set in the 3MF. R2.4: the back shell, once |
+| Does the board fit? | The four heat-set inserts went into the R2.3 front cover without trouble, and the screen board sat in it. In the second print the USB-end tabs, with the thicker necks and the tie bar, work well, the case closes with everything inside, and a USB-C cable plugs in past the tie bar. The magnet holds the closed case on an iPhone and on a steel table leg, and the printed R2.3 buttons work well. With the R2.4 back shell the case closes with everything inside, the recessed buttons work well, and lying on the button side does not press them |
 | Status | Our design, printed and fitted. The points under [Not tested](#not-tested) are still open |
 
 ![The closed case held sideways, and from the USB-C end](images/case-closed.png)
@@ -21,7 +21,7 @@ Held this way, CONSOLE 1 is the lower port and CONSOLE 2 the upper one. The BOOT
 - One 103665 LiPo cell, 3.7 V, 3000 mAh, with a protection circuit. The model uses 68.2 × 35.8 × 9.9 mm. Measure yours.
 - One magnet ring as sold for phone cases, 55.92 × 46.95 × 3.98 mm (outside, inside, thickness).
 
-The case is 70.4 × 121.5 × 30.5 mm, and 71 mm wide with the buttons. The DB9 ports stick out another 4.5 mm. With everything inside it should weigh about 260 g (calculated).
+The case is 70.4 × 121.5 × 30.5 mm. The buttons do not stick out. The DB9 ports stick out another 4.5 mm. With everything inside it should weigh about 260 g (calculated).
 
 ## Files
 
@@ -35,6 +35,15 @@ The case is 70.4 × 121.5 × 30.5 mm, and 71 mm wide with the buttons. The DB9 p
 All four parts are also in one file, [`3mf/waveshare-s3-touch-lcd-3.5-case.3mf`](3mf/waveshare-s3-touch-lcd-3.5-case.3mf), laid out side by side for a 350 × 320 mm plate. It is not sliced and holds no printer or filament profile. Each part carries the print settings below (0.2 mm layers, 4 walls, 20 % gyroid infill, 5 top and 4 bottom layers, no brim, supports only under the front cover's tie bar) as per-object settings, so Bambu Studio applies them on top of the printer and PETG profile you pick; check them in the object list before you slice. The front cover also has a modifier, a part named Insert tab reinforcement, that prints its four insert tabs with 100 % infill and 6 walls, and a support enforcer named Tie bar supports. Bambu Studio's Project tab shows a link to this folder, the build guide (print notes, parts, wiring and assembly from this README), the licence and three pictures. Other slicers may read the modifier as a solid part, so use the STL files there.
 
 The STL files are already turned the right way for the print bed. The STEP files are in their assembled position and open in most CAD programs. [`source/`](source/) holds the text the parts were made from, in the Partdown format, with all sizes as named values. In it, `tub` is the back shell, `lid` the front cover and `divider` the screen carrier. To change the case, most people will want the STEP files.
+
+## Changes from R2.3 to R2.4
+
+Made straight in the STL and STEP files of the back shell, with the same sizes written into `source/tub.part.txt` (not run through a Partdown compiler).
+
+- **Recessed buttons.** In R2.3 the springy strips of PWR, RST and BOOT were the outer 1.2 mm of the side wall, and the pads on PWR and BOOT stood 0.8 mm proud. Laid on that side, the case rested on the buttons and pressed them; held for 4 s, PWR switches the board off. Now the strips are the inner 1.2 mm of the wall and the outer part is an open pocket, so the pad tops are 0.4 mm below the side (`button_thinning`, `stem`, `button_pads`). The strips are as thick and as long as before, and the stems end where they did, 0.3 mm from the switches.
+- **A 0.16 mm bump removed** beside the right-hand USB-end screw hole in `stl/back-shell.stl`. It was left over from filling the old screw hole in R2.3. The STEP file did not have it.
+
+Checked on the computer: the new buttons touch nothing. They keep 0.6 mm from the front cover, 1.66 mm from the screen carrier and, as before, 0.3 mm between stems and switches in Waveshare's 3D file.
 
 ## Changes from R2.2 to R2.3
 
@@ -103,10 +112,6 @@ First press the four heat-set inserts into the front cover's tabs, from the oute
 4. Screw the screen board to the carrier. Hold it over the case, push in the header, then put the battery plug through the opening in the carrier.
 5. Set the carrier onto its four pegs.
 6. Front cover straight down, then the four side screws. Only 8 mm screws were checked against the boards and the battery.
-
-## Known problems
-
-- **The buttons get pressed when the case lies on its side.** Laid on the edge with PWR, RST and BOOT, the case rests on the buttons. Lay it on its back or on another edge.
 
 ## Not tested
 
