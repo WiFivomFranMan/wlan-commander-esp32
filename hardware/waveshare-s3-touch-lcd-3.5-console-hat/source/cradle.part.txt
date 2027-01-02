@@ -1,0 +1,43 @@
+partdown 3
+part "Battery bay" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#e9e4d4"
+  made by print(walls: 4, infill: 100)
+  // Open to the door. The roof keeps the battery off the screen board. Works the same with no battery in it.
+  sketch body_plan on xy(17.6 mm) { body = rect(36.8 mm, 56 mm, center: [13.9 mm, 11.85 mm], corner: 1 mm) }
+  body = extrude(body_plan, 6.8 mm)
+  sketch flange_plan on xy(21.05 mm) { flange = rect(8.5 mm, 24 mm, center: [-7.75 mm, 27.5 mm]) + rect(10 mm, 8 mm, center: [21 mm, -19 mm]) }
+  flange = extrude(flange_plan, 1.6 mm)
+  sketch bed_plan on xy(23.7 mm) { bed = rect(34.7 mm, 53.9 mm, center: [14.05 mm, 11.85 mm], corner: 1 mm) }
+  bed = cut(bed_plan, depth: 8 mm)
+  // One slot for each battery contact, with a rib between them, so that one bit of metal cannot bridge two.
+  sketch contact_plan on xy(23.5 mm) { slots = repeat(rect(2 mm, 3 mm, center: [0, 39.6 mm]), at: [[1.3 mm, 0], [4.6 mm, 0], [7.9 mm, 0]]) }
+  contact_window = cut(contact_plan, depth: 8 mm)
+  // Step for the lip of the inner cover, which closes the slots towards the magnet.
+  sketch step_plan on xy(18.25 mm) { step = rect(10.8 mm, 3 mm, center: [4.6 mm, 40.3 mm]) }
+  lip_step = cut(step_plan, depth: 2 mm)
+  // The screen board has a metal post here. It must never touch the roof over the battery.
+  sketch relief_plan on xy(24.5 mm) { relief = circle(d: 6 mm, center: [24.25 mm, 35.7 mm]) }
+  post_relief = cut(relief_plan, depth: 0.9 mm)
+  // Hood over the latch slot and the door switch, so that fingers and tools cannot reach the boards with the door off.
+  sketch hood_plan on xy(21.05 mm) { hood = rect(22.4 mm, 16.1 mm, center: [1.2 mm, -24.2 mm]) + rect(8.8 mm, 16 mm, center: [-11.4 mm, -28 mm]) }
+  hood = extrude(hood_plan, 5.95 mm)
+  sketch hollow_plan on xy(26.2 mm) { hollow = rect(20.4 mm, 15.35 mm, center: [1.2 mm, -23.775 mm]) + rect(7 mm, 14 mm, center: [-11.3 mm, -28 mm]) }
+  hood_hollow = cut(hollow_plan, depth: 6 mm)
+  sketch lintel_plan on xy(23.9 mm) { lintel = rect(22.4 mm, 1 mm, center: [1.2 mm, -15.85 mm]) }
+  lintel = extrude(lintel_plan, 1.6 mm)
+  sketch back_plan on xy(21.05 mm) { back = rect(6.4 mm, 0.8 mm, center: [-6.8 mm, -15.7 mm]) }
+  hood_back = extrude(back_plan, 5.95 mm)
+  // Keep clear of the ribbon socket under the screen, also when the screen is pressed hard.
+  sketch dip_plan on xy(27.2 mm) { dip = rect(13.5 mm, 2.2 mm, center: [6.4 mm, -15.25 mm]) }
+  dip = cut(dip_plan, depth: 1.7 mm)
+  // Windows that let the temperature sensor and the thermal breaker touch the battery.
+  sketch window_plan on yz(-2.9 mm) { windows = rect(5 mm, 5 mm, center: [3.5 mm, 20.9 mm]) + rect(12.5 mm, 5 mm, center: [-7 mm, 20.9 mm]) }
+  windows = cut(window_plan, depth: 3 mm)
+  sketch hole_plan on xy(23 mm) { holes = circle(d: 2.2 mm, center: [-9 mm, 18 mm]) + circle(d: 2.2 mm, center: [-9 mm, 36 mm]) + circle(d: 2.2 mm, center: [22 mm, -20 mm]) }
+  holes = cut(hole_plan, depth: 3 mm)
+  // The screw heads sit 0.4 deep, so that the screws reach their nuts.
+  sketch sink_plan on xy(22.7 mm) { sinks = repeat(circle(d: 4.2 mm), at: [[-9 mm, 18 mm], [-9 mm, 36 mm], [22 mm, -20 mm]]) }
+  sinks = cut(sink_plan, depth: 0.45 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

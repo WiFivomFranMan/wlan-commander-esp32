@@ -1,0 +1,35 @@
+partdown 3
+part "Chips on the HAT" {
+  material "Nylon" (density: 1800 kg/m3)
+  color "#22252a"
+  bought
+  // rough: body sizes of the usual packages, to show that they fit. Places are a first layout. Nothing under the board is taller than 1.1.
+  sketch plan on xy(19.4 mm) {
+    rs232 = repeat(rect(4.4 mm, 5 mm), at: grid(center: [-36 mm, 9 mm], count: [1, 8], step: [6 mm, 7 mm]))
+    serial_34 = rect(4.4 mm, 9.7 mm, center: [-29.5 mm, 8 mm])
+    joiner = rect(4.4 mm, 5 mm, center: [-29.5 mm, 20 mm])
+    settings = rect(4.4 mm, 7.8 mm, center: [-29.5 mm, -6 mm])
+    usb_host = rect(7 mm, 7 mm, center: [-14 mm, 2 mm])
+    usb_hub = rect(6 mm, 6 mm, center: [-14 mm, 12 mm])
+    usb_switches = repeat(rect(1.7 mm, 3 mm), at: [[-37 mm, -40 mm], [-32 mm, -40 mm], [-27 mm, -40 mm], [-22 mm, -40 mm]])
+    protection = rect(3 mm, 1.7 mm, center: [-15 mm, 24 mm]) + rect(3 mm, 4.4 mm, center: [-15 mm, 30 mm])
+    crystals = rect(3.2 mm, 2.5 mm, center: [-14 mm, -5 mm]) + rect(3.2 mm, 2.5 mm, center: [-14 mm, 18.5 mm]) + rect(3.2 mm, 2.5 mm, center: [-29.5 mm, 27 mm])
+  }
+  chips = extrude(plan, 1.1 mm, down: true)
+  // 5 V for the USB ports, on the top side by the USB-C end.
+  sketch coil_plan on xy(21 mm) { coil = rect(4 mm, 4 mm, center: [17 mm, -40 mm]) }
+  coil = extrude(coil_plan, 2 mm)
+  color coil.end "#6b6f75"
+  // Console protection, on the top side: 12 blockers, 12 resettable fuses, 8 clamps and 8 loop resistors.
+  sketch guard_plan on xy(21 mm) {
+    blockers = repeat(rect(6.5 mm, 4 mm), at: grid(center: [-16.2 mm, 18 mm], count: [1, 8], step: [5 mm, 5 mm])) + repeat(rect(6.5 mm, 4 mm), at: grid(center: [20.5 mm, -27.4 mm], count: [2, 1], step: [7.5 mm, 5 mm]))
+    more_blockers = repeat(rect(6.5 mm, 4 mm), at: grid(center: [0.8 mm, -36 mm], count: [2, 1], step: [7.2 mm, 5 mm]))
+    clamps = repeat(rect(3.6 mm, 5.4 mm), at: grid(center: [21.5 mm, 43.6 mm], count: [5, 1], step: [4.2 mm, 5 mm])) + repeat(rect(3.6 mm, 5.4 mm), at: [[15.6 mm, -34 mm], [19.8 mm, -34 mm], [29.8 mm, -34 mm]])
+    fuses = repeat(rect(1.6 mm, 3.2 mm), at: grid(center: [1 mm, -42 mm], count: [8, 1], step: [2.8 mm, 4 mm])) + repeat(rect(1.6 mm, 3.2 mm), at: grid(center: [-15.5 mm, -42 mm], count: [4, 1], step: [2.4 mm, 4 mm]))
+  }
+  guards = extrude(guard_plan, 1 mm)
+  // The 8 loop resistors can get hot on wrong PoE. All sit under the board at the USB-C end by the air slots, 20 or more from the battery.
+  sketch loop_plan on xy(19.4 mm) { loops = repeat(rect(6.4 mm, 3.2 mm), at: grid(center: [3.6 mm, -42 mm], count: [7, 1], step: [6.9 mm, 4 mm])) + rect(6.4 mm, 3.2 mm, center: [14.2 mm, -37.6 mm]) }
+  loops = extrude(loop_plan, 0.8 mm, down: true)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

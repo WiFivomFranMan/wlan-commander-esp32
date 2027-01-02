@@ -1,0 +1,18 @@
+partdown 3
+part "Pull ribbon and battery film" {
+  material "Polyester film" (density: 1390 kg/m3)
+  color "#f2b632"
+  bought
+  // Glued to the roof of the bay. It runs over the battery and down its end. Pulling the tail lifts the battery out.
+  sketch plan on yz(8 mm) {
+    ribbon = rect(40 mm, 0.12 mm, center: [5 mm, 23.6 mm]) + rect(0.12 mm, 6.1 mm, center: [-14.94 mm, 20.61 mm])
+  }
+  ribbon = extrude(plan, 12 mm)
+  // The other half is a wide flap, two layers thick, that folds over the battery. Dirt on the magnet then rubs the film, not the battery.
+  sketch flap_plan on xy(17.5 mm) { flap = rect(33.4 mm, 52.4 mm, center: [14.05 mm, 11.25 mm], corner: 1 mm) }
+  flap = extrude(flap_plan, 0.25 mm)
+  sketch words_plan on flap.start { w1 = text("FOLD FILM", height: 4 mm, font: bold, at: [14 mm, -7 mm], align: center)
+    w2 = text("OVER BATTERY", height: 3 mm, font: bold, at: [14 mm, -13 mm], align: center) }
+  words = cut(words_plan, depth: 0.05 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

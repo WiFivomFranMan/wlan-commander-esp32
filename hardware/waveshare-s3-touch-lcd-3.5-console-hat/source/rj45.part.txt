@@ -1,0 +1,20 @@
+partdown 3
+part "Four RJ45 console jacks, one block" {
+  material "Nylon" (density: 1140 kg/m3)
+  color "#24272b"
+  bought
+  // rough: 63.3 x 15.7 x 13.2 from sellers' pages. Check the maker's drawing before the board is made.
+  sketch body_plan on xy(21 mm) { body = rect(63.3 mm, 15.7 mm, center: [-3.25 mm, 55.15 mm]) }
+  body = extrude(body_plan, 13.2 mm)
+  // The openings, 11.7 x 6.8 with the step for the latch on top.
+  sketch mouth_plan on xz(-50.5 mm) {
+    mouths = repeat(rect(11.7 mm, 7 mm, center: [0, 26.1 mm]) + rect(6 mm, 3 mm, center: [0, 30.6 mm]), at: [[-26.95 mm, 0], [-11.15 mm, 0], [4.65 mm, 0], [20.45 mm, 0]])
+  }
+  mouths = cut(mouth_plan, depth: 13 mm)
+  sketch contact_plan on xy(23.1 mm) { contacts = repeat(rect(0.4 mm, 9 mm), at: grid(center: [-26.95 mm, 55.5 mm], count: [8, 1], step: [1.02 mm, 1 mm])) + repeat(rect(0.4 mm, 9 mm), at: grid(center: [-11.15 mm, 55.5 mm], count: [8, 1], step: [1.02 mm, 1 mm])) + repeat(rect(0.4 mm, 9 mm), at: grid(center: [4.65 mm, 55.5 mm], count: [8, 1], step: [1.02 mm, 1 mm])) + repeat(rect(0.4 mm, 9 mm), at: grid(center: [20.45 mm, 55.5 mm], count: [8, 1], step: [1.02 mm, 1 mm])) }
+  contacts = extrude(contact_plan, 0.8 mm, down: true)
+  color contacts.start "#c9a227"
+  color contacts.end "#c9a227"
+  color contacts.sides "#c9a227"
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

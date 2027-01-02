@@ -1,0 +1,13 @@
+partdown 3
+part "Battery contacts" {
+  material "Nylon" (density: 1400 kg/m3)
+  color "#2b2e33"
+  bought
+  // rough: a three-contact phone battery connector, 3.0 between contacts. Exact part still to choose. Drawn pressed in by a battery.
+  sketch body_plan on xy(18.3 mm) { body = rect(10 mm, 4.2 mm, center: [4.6 mm, 42.3 mm]) }
+  body = extrude(body_plan, 5 mm)
+  sketch spring_plan on xz(-38.6 mm) { springs = repeat(rect(1.2 mm, 2 mm, center: [0, 20.6 mm]), at: [[1.3 mm, 0], [4.6 mm, 0], [7.9 mm, 0]]) }
+  springs = extrude(spring_plan, 1.7 mm, down: true)
+  color springs.sides "#c9a227"
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

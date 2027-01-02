@@ -1,0 +1,10 @@
+partdown 3
+part "Latch stop pin, 1.5 x 16 mm" {
+  material "304 stainless"
+  color "#8f969d"
+  bought
+  // Stops the button going in too far, and keeps the spring from falling out.
+  sketch plan on yz(-6.75 mm) { pin = circle(d: 1.5 mm, center: [-24.9 mm, 6.5 mm]) }
+  pin = extrude(plan, 16 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

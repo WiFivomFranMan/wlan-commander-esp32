@@ -1,0 +1,24 @@
+partdown 3
+part "HAT circuit board" {
+  material "FR4" (density: 1850 kg/m3)
+  color "#1d6b45"
+  bought
+  // The flat battery lies in the cutout, level with the board. The latch and the door post pass through the slot next to it.
+  sketch plan on xy(19.4 mm) {
+    whole = rect(73.2 mm, 108.1 mm, center: [-4.1 mm, 7.55 mm], corner: 1.5 mm)
+    bay = rect(40.5 mm, 56.4 mm, center: [15.35 mm, 11.9 mm])
+    sensor_notch = rect(4 mm, 22 mm, center: [-5 mm, -4 mm])
+    plug_notch = rect(12 mm, 6 mm, center: [4.6 mm, 42 mm])
+    latch_slot = rect(19.6 mm, 16.6 mm, center: [1.2 mm, -23.9 mm])
+    post_slot = rect(7 mm, 10.3 mm, center: [-11.2 mm, -29.8 mm])
+    corner_1 = rect(4 mm, 3.2 mm, center: [31.5 mm, 58.8 mm])
+    corner_2 = rect(4 mm, 4 mm, center: [31.6 mm, -45.5 mm])
+    pin_holes = repeat(rect(0.9 mm, 0.9 mm), at: grid(center: [-22.99 mm, 0], count: [2, 16], step: [2.54 mm, 2.54 mm]))
+    outline = whole - bay - sensor_notch - plug_notch - latch_slot - post_slot - corner_1 - corner_2 - pin_holes
+  }
+  board = extrude(plan, 1.6 mm)
+  holes = hole(board.end, at: [[-9 mm, 18 mm], [-9 mm, 36 mm], [22 mm, -20 mm], [-31.5 mm, -25.25 mm], [-17.5 mm, 43 mm], [-17.5 mm, -14 mm], [29 mm, -20.5 mm]], d: 2.4 mm)
+  screen_holes = hole(board.end, at: [[24.25 mm, -36 mm], [-24.25 mm, -36 mm], [-24.25 mm, 36 mm]], d: 2.2 mm)
+  case_holes = hole(board.end, at: [[-38.3 mm, 59 mm], [-38.3 mm, -25.25 mm]], d: 2.8 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

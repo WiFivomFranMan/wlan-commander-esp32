@@ -1,0 +1,10 @@
+partdown 3
+part "Magnet ring" {
+  material "NdFeB" (density: 7500 kg/m3)
+  color "#b9bec4"
+  bought
+  // Measured ring from the NanoPi base: 55.92 outside, 46.95 inside, 3.98 thick with its backing.
+  sketch ring_plan on xy(-0.9 mm) { ring = circle(d: 55.92 mm, center: [0, 11.85 mm]) - circle(d: 46.95 mm, center: [0, 11.85 mm]) }
+  ring = extrude(ring_plan, 3.98 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

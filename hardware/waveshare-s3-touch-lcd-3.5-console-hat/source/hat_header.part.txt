@@ -1,0 +1,13 @@
+partdown 3
+part "2 x 16 pin header" {
+  material "Nylon" (density: 1140 kg/m3)
+  color "#2b2e33"
+  bought
+  sketch body_plan on xy(21 mm) { body = rect(5 mm, 40.6 mm, center: [-22.99 mm, 0]) }
+  body = extrude(body_plan, 2.5 mm)
+  sketch pin_plan on xy(18.5 mm) { pins = repeat(rect(0.64 mm, 0.64 mm), at: grid(center: [-22.99 mm, 0], count: [2, 16], step: [2.54 mm, 2.54 mm])) }
+  pins = extrude(pin_plan, 9.5 mm)
+  color pins.end "#c9a227"
+  color pins.sides "#c9a227"
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

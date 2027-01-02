@@ -1,0 +1,24 @@
+partdown 3
+part "Thumb latch" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#f2f2ee"
+  made by print(walls: 4, infill: 100)
+  // Press the button: the T-shaped tooth lifts over two lugs in the case, and the door can slide.
+  sketch plate_plan on xy(2.15 mm) { arm = rect(11 mm, 13.1 mm, center: [1.2 mm, -24.75 mm]) + rect(13.5 mm, 7.9 mm, center: [1.2 mm, -22.15 mm]) }
+  plate = extrude(plate_plan, 1.5 mm)
+  // The button stands 0.4 proud, so a gloved thumb can reach it.
+  sketch button_plan on xy(-1.9 mm) { button = rect(11 mm, 9.7 mm, center: [1.2 mm, -23.05 mm], corner: 1 mm) }
+  button = extrude(button_plan, 4.2 mm)
+  // The front face of the tooth is square and holds. The back face is sloped, so the door clicks shut by itself.
+  sketch tooth_plan on yz(-7 mm) { tooth = polygon(points: [[-31.3 mm, 3.65 mm], [-31.3 mm, 0.55 mm], [-30.5 mm, 0.55 mm], [-29.3 mm, 2.05 mm], [-29.3 mm, 3.65 mm]]) }
+  tooth = extrude(tooth_plan, 16.4 mm)
+  sketch peg_plan on xy(3.6 mm) { peg = circle(d: 3.4 mm, center: [1.2 mm, -21.5 mm]) }
+  peg = extrude(peg_plan, 2 mm)
+  // The front of the button tapers, so the latch cannot wedge when it tilts.
+  sketch taper_plan on yz(7 mm) { taper = polygon(points: [[-28.2 mm, 2.1 mm], [-27.9 mm, 2.1 mm], [-27.4 mm, -2 mm], [-28.2 mm, -2 mm]]) }
+  taper = cut(taper_plan, depth: 11.6 mm)
+  // Grip lines for the thumb.
+  sketch grip_plan on xy(-1.5 mm) { grips = repeat(rect(8 mm, 0.8 mm, center: [1.2 mm, 0]), at: [[0, -25.5 mm], [0, -23.05 mm], [0, -20.6 mm]]) }
+  grips = cut(grip_plan, depth: 1 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

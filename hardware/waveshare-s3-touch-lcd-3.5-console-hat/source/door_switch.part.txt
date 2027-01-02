@@ -1,0 +1,12 @@
+partdown 3
+part "Door switch" {
+  material "Nylon" (density: 1800 kg/m3)
+  color "#2f6fb3"
+  bought
+  // rough: a side-pressed detector switch on top of the HAT. The battery is only connected while the door post presses it.
+  sketch plan on xy(21 mm) { body = rect(5 mm, 3.2 mm, center: [-12 mm, -22.8 mm]) }
+  body = extrude(plan, 3.6 mm)
+  sketch lever_plan on xy(22 mm) { lever = rect(1.6 mm, 0.6 mm, center: [-12 mm, -24.6 mm]) }
+  lever = extrude(lever_plan, 1.2 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

@@ -1,0 +1,19 @@
+partdown 3
+part "Inner cover under the HAT" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#c9cfd6"
+  made by print(walls: 4, infill: 100)
+  // Keeps fingers and tools off the live board while the door is open.
+  sketch sheet_plan on xy(17.3 mm) { sheet = rect(15 mm, 85 mm, center: [-22.9 mm, 4 mm], corner: 1 mm) + rect(11.95 mm, 62.3 mm, center: [-10.675 mm, 15.35 mm]) + rect(38 mm, 5.8 mm, center: [11.5 mm, 43.6 mm]) + rect(10.4 mm, 2.2 mm, center: [4.6 mm, 40.05 mm]) }
+  sheet = extrude(sheet_plan, 0.8 mm)
+  sketch leg_plan on xy(18 mm) { legs = circle(d: 7 mm, center: [-17.5 mm, 43 mm]) + circle(d: 7 mm, center: [-17.5 mm, -14 mm]) }
+  legs = extrude(leg_plan, 1.35 mm)
+  sketch hole_plan on xy(19.5 mm) { holes = circle(d: 2.2 mm, center: [-17.5 mm, 43 mm]) + circle(d: 2.2 mm, center: [-17.5 mm, -14 mm]) }
+  screw_holes = cut(hole_plan, depth: 4 mm)
+  // The heads of two screen screws sit in these.
+  sketch head_plan on xy(18.2 mm) { heads = circle(d: 4.6 mm, center: [-24.25 mm, 36 mm]) + circle(d: 4.6 mm, center: [-24.25 mm, -36 mm]) }
+  head_holes = cut(head_plan, depth: 2 mm)
+  sketch sink_plan on xy(18.2 mm) { sinks = repeat(circle(d: 4 mm), at: [[-17.5 mm, 43 mm], [-17.5 mm, -14 mm]]) }
+  sinks = cut(sink_plan, depth: 2 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

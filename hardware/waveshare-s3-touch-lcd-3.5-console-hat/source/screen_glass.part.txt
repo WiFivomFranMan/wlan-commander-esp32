@@ -1,0 +1,17 @@
+partdown 3
+part "Screen glass and LCD" {
+  material "Glass" (density: 2500 kg/m3)
+  color "#15181c"
+  bought
+  mass 38 g
+  // Outline from the maker's STEP model: 61 x 92.44 glass, corner radius 6.
+  sketch glass_plan on xy(28 mm) { glass = rect(61 mm, 92.44 mm, corner: 6 mm) }
+  glass = extrude(glass_plan, 1.1 mm)
+  sketch lcd_plan on xy(28.1 mm) { lcd = rect(54.56 mm, 82.84 mm, center: [0, -2.5 mm]) }
+  lcd = extrude(lcd_plan, 3.05 mm, down: true)
+  // The lit area, 48.96 x 73.44, drawn as a hair-thin step.
+  sketch view_plan on glass.top { view = rect(48.96 mm, 73.44 mm) }
+  view = extrude(view_plan, 0.03 mm)
+  color view.end "#2f6fa8"
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

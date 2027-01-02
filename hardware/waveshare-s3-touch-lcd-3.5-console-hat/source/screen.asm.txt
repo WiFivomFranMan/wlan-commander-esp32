@@ -1,0 +1,8 @@
+partdown 3
+assembly "ESP32-S3 3.5 inch touch screen" {
+  use glass = part("screen_glass.part")
+  use board = part("screen_board.part")
+  use header = part("screen_header.part")
+  joint at_board = fixed(glass.o, board.o, same_way: true)
+  joint at_header = fixed(glass.o, header.o, same_way: true)
+}

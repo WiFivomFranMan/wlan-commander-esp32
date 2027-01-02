@@ -1,0 +1,70 @@
+partdown 3
+part "Back door, holds the magnet" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#e8691b"
+  made by print(walls: 4, infill: 20)
+  // Two tongues hook over the floor at the RJ45 end. Two side hooks hold the other end, and the thumb latch stops the door sliding.
+  sketch plate_plan on xy(-1.5 mm) { plate = rect(62 mm, 84 mm, center: [0 mm, 5.2 mm], corner: 1.8 mm) }
+  plate = extrude(plate_plan, 1.8 mm)
+  sketch bed_plan on xy(-0.5 mm) { bed = circle(d: 60.4 mm, center: [0, 11.85 mm]) }
+  bed = extrude(bed_plan, 3.6 mm)
+  // Ribs, so that a pull on the magnet does not bend the door away from its switch.
+  sketch rib_plan on xy(-0.5 mm) { ribs = rect(2 mm, 31 mm, center: [-29 mm, -11.5 mm]) + rect(2 mm, 29.5 mm, center: [29 mm, -10.75 mm]) + rect(60 mm, 1.8 mm, center: [0 mm, -20.1 mm]) }
+  ribs = extrude(rib_plan, 3.5 mm)
+  sketch root_plan on xy(-0.5 mm) { roots = repeat(rect(10 mm, 5.5 mm, center: [0, 44 mm]), at: [[-20 mm, 0], [20 mm, 0]]) }
+  roots = extrude(root_plan, 2.7 mm)
+  sketch tongue_plan on xy(0.65 mm) { tongues = repeat(rect(10 mm, 6.5 mm, center: [0, 47.25 mm]), at: [[-20 mm, 0], [20 mm, 0]]) }
+  tongues = extrude(tongue_plan, 1.6 mm)
+  // Small bumps click into dents in the case. They hold the slide lightly if the latch spring ever breaks.
+  sketch bump_plan on yz(-22 mm) { bump = polygon(points: [[48.8 mm, 0.7 mm], [49.4 mm, 0.1 mm], [50 mm, 0.7 mm]]) }
+  bump_left = extrude(bump_plan, 4 mm)
+  sketch bump2_plan on yz(18 mm) { bump = polygon(points: [[48.8 mm, 0.7 mm], [49.4 mm, 0.1 mm], [50 mm, 0.7 mm]]) }
+  bump_right = extrude(bump2_plan, 4 mm)
+  // This post presses the door switch on the HAT, only once the door is nearly home. Its lower part joins the latch housing.
+  sketch post_plan on xy(-0.5 mm) { post = rect(4 mm, 4 mm, center: [-12 mm, -27 mm]) }
+  post = extrude(post_plan, 11.5 mm)
+  sketch post_root_plan on xy(-0.5 mm) { root = rect(4 mm, 13 mm, center: [-12 mm, -22.5 mm]) + rect(4 mm, 9.6 mm, center: [-9 mm, -21.4 mm]) }
+  post_root = extrude(post_root_plan, 4 mm)
+  // Side hooks. They slide over the floor of the case and carry the pull of the magnet at this end.
+  sketch hook_root_plan on xy(-0.5 mm) { hook_roots = rect(5 mm, 4 mm, center: [28.5 mm, -27.5 mm]) + rect(5 mm, 4 mm, center: [-28.5 mm, -27.5 mm]) }
+  hook_roots = extrude(hook_root_plan, 2.7 mm)
+  sketch hook_plan on xy(0.65 mm) { hooks = rect(6.6 mm, 4 mm, center: [29.3 mm, -27.5 mm]) + rect(8.3 mm, 4 mm, center: [-30.15 mm, -27.5 mm]) }
+  hooks = extrude(hook_plan, 1.6 mm)
+  // Housing for the thumb latch and its spring, open towards the USB-C end.
+  sketch housing_plan on xy(-0.5 mm) { housing = rect(18 mm, 9.6 mm, center: [1.2 mm, -21.4 mm]) }
+  housing = extrude(housing_plan, 12.9 mm)
+  sketch latch_room_plan on xy(10.8 mm) { latch_room = rect(14 mm, 9 mm, center: [1.2 mm, -22.5 mm]) }
+  latch_room = cut(latch_room_plan, depth: 8.7 mm)
+  sketch button_plan on xy(2.2 mm) { button = rect(11.5 mm, 10.1 mm, center: [1.2 mm, -23.05 mm]) }
+  button_hole = cut(button_plan, depth: 4 mm)
+  // This sill keeps the button in its hole, even when it is fully pressed.
+  sketch sill_plan on xy(-0.5 mm) { sill = rect(10.6 mm, 0.9 mm, center: [1.2 mm, -28.55 mm]) }
+  sill = extrude(sill_plan, 2.5 mm)
+  sketch pin_plan on yz(10.7 mm) { pin = circle(d: 1.5 mm, center: [-24.9 mm, 6.5 mm]) }
+  // Blind, so the pin can only come out on one side. Close that side with a drop of glue.
+  pin_hole = cut(pin_plan, depth: 17.5 mm)
+  // Wide, shallow recess for a gloved thumb.
+  sketch thumb_plan on xy(-0.9 mm) { thumb = rect(22 mm, 16.6 mm, center: [1.2 mm, -25.3 mm], corner: 3 mm) }
+  thumb_recess = cut(thumb_plan, depth: 1 mm)
+  sketch ring_plan on xy(3.1 mm) { ring = circle(d: 56.42 mm, center: [0, 11.85 mm]) - circle(d: 45.4 mm, center: [0, 11.85 mm]) }
+  ring_pocket = cut(ring_plan, depth: 4 mm)
+  // Holes for the pegs of the magnet cover.
+  sketch peg_plan on xy(3.1 mm) { peg_holes = repeat(circle(d: 3.2 mm), at: [[19 mm, 11.85 mm], [9.5 mm, 28.3 mm], [-9.5 mm, 28.3 mm], [-19 mm, 11.85 mm], [-9.5 mm, -4.6 mm], [9.5 mm, -4.6 mm]]) }
+  peg_holes = cut(peg_plan, depth: 2.3 mm)
+  // Pocket for the soft foam, so that it can never squeeze the battery.
+  sketch foam_plan on xy(3.2 mm) { pocket = rect(16.4 mm, 26.4 mm, center: [8 mm, 11.85 mm], corner: 0.3 mm) }
+  foam_pocket = cut(foam_plan, depth: 0.5 mm)
+  sketch words_plan on plate.start {
+    w1 = text("FLAT BL-5C", height: 3 mm, font: bold, at: [0, -3.2 mm], align: center)
+    w2 = text("3.7 V ONLY", height: 3 mm, font: bold, at: [0, -8 mm], align: center)
+    w3 = text("MAGNET: KEEP AWAY", height: 2 mm, font: bold, at: [0, -15.5 mm], align: center)
+    w4 = text("FROM IMPLANTS", height: 2 mm, font: bold, at: [0, -19 mm], align: center)
+    w8 = text("WIPE INSIDE CLEAN", height: 2 mm, font: bold, at: [0, -24 mm], align: center)
+    w5 = text("PRESS, SLIDE", height: 1.8 mm, font: bold, at: [21.6 mm, 21 mm], align: center)
+    w6 = text("SUNK =", height: 1.8 mm, font: bold, at: [-20.4 mm, 21 mm], align: center)
+    w7 = text("NOT LOCKED", height: 1.8 mm, font: bold, at: [-20.4 mm, 24 mm], align: center)
+    arrow = polygon(points: [[19.1 mm, 25 mm], [24.1 mm, 25 mm], [21.6 mm, 28.5 mm]])
+  }
+  words = cut(words_plan, depth: 0.4 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
