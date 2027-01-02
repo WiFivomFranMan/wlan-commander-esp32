@@ -1,0 +1,15 @@
+partdown 3
+part "Blocker for the board's BAT socket" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#e8691b"
+  made by print(walls: 4, infill: 40)
+  // Covers the Waveshare board's own battery socket, so that a second battery can't be plugged in.
+  sketch foot_plan on xy(21.05 mm) { foot = rect(15 mm, 8.2 mm, center: [-26.6 mm, -25.25 mm]) }
+  foot = extrude(foot_plan, 1.5 mm)
+  sketch block_plan on xy(22 mm) { block = rect(8.6 mm, 8.2 mm, center: [-23.4 mm, -25.25 mm]) }
+  block = extrude(block_plan, 5 mm)
+  sketch socket_plan on xy(27.1 mm) { socket = rect(5.8 mm, 9 mm, center: [-23.35 mm, -25.5 mm]) }
+  socket = cut(socket_plan, depth: 2 mm)
+  screw_hole = hole(foot.end, at: [[-31.5 mm, -25.25 mm]], d: 2.4 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

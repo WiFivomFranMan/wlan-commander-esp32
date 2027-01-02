@@ -1,0 +1,14 @@
+partdown 3
+part "Three screen spacers with M2 screws" {
+  material "Nylon" (density: 1140 kg/m3)
+  color "#d8d2b8"
+  bought
+  // Under three of the board's four metal posts. The fourth post is over the battery, so it must carry nothing.
+  sketch plan on xy(21 mm) { spacers = repeat(circle(d: 4.4 mm), at: [[24.25 mm, -36 mm], [-24.25 mm, -36 mm], [-24.25 mm, 36 mm]]) }
+  spacers = extrude(plan, 3.55 mm)
+  sketch shank_plan on xy(21.1 mm) { shanks = repeat(circle(d: 2 mm), at: [[24.25 mm, -36 mm], [-24.25 mm, -36 mm], [-24.25 mm, 36 mm]]) }
+  shanks = extrude(shank_plan, 1.8 mm, down: true)
+  sketch head_plan on xy(19.35 mm) { heads = repeat(circle(d: 3.8 mm), at: [[24.25 mm, -36 mm], [-24.25 mm, -36 mm], [-24.25 mm, 36 mm]]) }
+  heads = extrude(head_plan, 1.5 mm, down: true)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

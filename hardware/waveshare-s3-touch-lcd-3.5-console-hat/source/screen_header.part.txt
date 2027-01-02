@@ -1,0 +1,9 @@
+partdown 3
+part "2 x 16 pin socket" {
+  material "Nylon" (density: 1140 kg/m3)
+  color "#2b2e33"
+  bought
+  sketch body_plan on xy(21.6 mm) { body = rect(5 mm, 41.2 mm, center: [-22.99 mm, 0]) - repeat(rect(0.9 mm, 0.9 mm), at: grid(center: [-22.99 mm, 0], count: [2, 16], step: [2.54 mm, 2.54 mm])) }
+  body = extrude(body_plan, 5.1 mm, down: true)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

@@ -1,0 +1,12 @@
+partdown 3
+part "Three M2 x 5 nylon screws for the inner covers" {
+  material "Nylon" (density: 1140 kg/m3)
+  color "#aab0b6"
+  bought
+  // Sunk flush from below, into nuts soldered on top of the HAT. Nylon, so a loose one cannot short anything or stick to the magnet.
+  sketch heads_plan on xy(17.35 mm) { heads = repeat(circle(d: 3.8 mm), at: [[-17.5 mm, 43 mm], [-17.5 mm, -14 mm], [29 mm, -20.5 mm]]) }
+  heads = extrude(heads_plan, 0.85 mm)
+  sketch shanks_plan on xy(18.1 mm) { shanks = repeat(circle(d: 1.95 mm), at: [[-17.5 mm, 43 mm], [-17.5 mm, -14 mm], [29 mm, -20.5 mm]]) }
+  shanks = extrude(shanks_plan, 4.2 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

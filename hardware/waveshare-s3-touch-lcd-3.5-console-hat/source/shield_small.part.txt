@@ -1,0 +1,16 @@
+partdown 3
+part "Small inner cover by the latch" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#c9cfd6"
+  made by print(walls: 4, infill: 100)
+  // Covers the live board between the battery and the latch. One nylon screw, and glue on the second leg.
+  sketch sheet_plan on xy(17.3 mm) { sheet = rect(19.2 mm, 17.2 mm, center: [21.2 mm, -25.3 mm], corner: 1 mm) + rect(5.2 mm, 6.4 mm, center: [29.6 mm, -20.2 mm]) }
+  sheet = extrude(sheet_plan, 0.8 mm)
+  sketch leg_plan on xy(18 mm) { legs = circle(d: 6 mm, center: [29 mm, -20.5 mm]) + rect(3 mm, 6 mm, center: [13.4 mm, -29.5 mm]) }
+  legs = extrude(leg_plan, 1.35 mm)
+  sketch hole_plan on xy(19.5 mm) { hole = circle(d: 2.2 mm, center: [29 mm, -20.5 mm]) }
+  screw_hole = cut(hole_plan, depth: 4 mm)
+  sketch sink_plan on xy(18.2 mm) { sinks = repeat(circle(d: 4 mm), at: [[29 mm, -20.5 mm]]) }
+  sinks = cut(sink_plan, depth: 2 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

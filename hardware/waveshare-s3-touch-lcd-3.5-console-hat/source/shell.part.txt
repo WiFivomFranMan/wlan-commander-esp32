@@ -1,0 +1,78 @@
+partdown 3
+part "Case body" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#33383e"
+  made by print(walls: 4, infill: 20)
+  param half_in = 33 mm in 32.8..34 mm "Half the inside width"
+  param wall = 2.4 mm in 2..3 mm "Side walls"
+  param rim_z = 33 mm in 32.6..33.4 mm "Height of the case body"
+  let half_out = half_in + wall
+  // The USB side is wider, so that the sockets clear the pin header.
+  let left_in = -41 mm
+  let left_out = left_in - wall
+  let mid_x = (half_out + left_out) / 2
+  let usb_end = -49.2 mm
+  let rj_end = 64.2 mm
+  let mid_y = (usb_end + rj_end) / 2
+  sketch outside_plan on xy(12 mm) { outline = rect(half_out - left_out, rj_end - usb_end, center: [mid_x, mid_y], corner: 4.5 mm) }
+  outside = extrude(outside_plan, rim_z - 12 mm)
+  back_bevel = chamfer(edges(outside.bottom, outside.sides), 1.2 mm)
+  sketch room_plan on xy(rim_z) { room = rect(half_in - left_in, rj_end - usb_end - 4.8 mm, center: [mid_x, mid_y], corner: 1.2 mm) }
+  room = cut(room_plan, depth: rim_z - 13.8 mm)
+  // Opening for the back door. The door goes in 5 lower down, then slides 5 towards the RJ45 end.
+  sketch door_plan on xy(13.9 mm) { door = rect(62.6 mm, 89.6 mm, center: [0 mm, 2.7 mm], corner: 2 mm) }
+  door_opening = cut(door_plan, depth: 2 mm)
+  // This strip closes the gap that the slide leaves.
+  sketch strip_plan on xy(14.15 mm) { strip = rect(64.8 mm, 9 mm, center: [0, -40 mm]) }
+  strip = extrude(strip_plan, 1.35 mm)
+  sketch strip_foot_plan on xy(13 mm) { foot = rect(64.8 mm, 2.2 mm, center: [0 mm, -43.4 mm]) }
+  strip_foot = extrude(strip_foot_plan, 2.5 mm)
+  // Two lugs hold the T-shaped latch tooth. All of this is covered by the closed door.
+  sketch lug_plan on xy(14.15 mm) { lugs = rect(27.6 mm, 6.5 mm, center: [4.2 mm, -34.75 mm]) }
+  lugs = extrude(lug_plan, 1.3 mm)
+  sketch arm_plan on xy(14.15 mm) { arm = rect(2.3 mm, 6.2 mm, center: [-8.45 mm, -34.9 mm]) }
+  arm = extrude(arm_plan, 4 mm)
+  sketch tooth_plan on xy(15.6 mm) { tooth = rect(17 mm, 2.8 mm, center: [1.2 mm, -35.3 mm]) + rect(11.6 mm, 3.5 mm, center: [1.2 mm, -32.75 mm]) }
+  tooth_window = cut(tooth_plan, depth: 2 mm)
+  // The side hooks of the door come in through these notches. The roofs keep them closed to the inside.
+  sketch notch_plan on xy(13.9 mm) { notches = rect(2.8 mm, 5.9 mm, center: [31.7 mm, -32.15 mm]) + rect(4.5 mm, 5.9 mm, center: [-32.55 mm, -32.15 mm]) }
+  hook_notches = cut(notch_plan, depth: 2 mm)
+  sketch pillar_plan on xy(13 mm) { pillar = rect(1.6 mm, 12.5 mm, center: [-35.8 mm, -30.25 mm]) }
+  pillar = extrude(pillar_plan, 3.4 mm)
+  sketch roof_plan on xy(16.2 mm) { roofs = rect(2.9 mm, 12.5 mm, center: [32.55 mm, -30.25 mm]) + rect(5.4 mm, 12.5 mm, center: [-33.9 mm, -30.25 mm]) }
+  roofs = extrude(roof_plan, 1.2 mm)
+  // Dents for the two click bumps.
+  sketch dent_plan on xy(13.9 mm) { dents = rect(4.8 mm, 1.8 mm, center: [-20 mm, 49.4 mm]) + rect(4.8 mm, 1.8 mm, center: [20 mm, 49.4 mm]) }
+  dents = cut(dent_plan, depth: 0.7 mm)
+  // Four USB-A openings, 23.5 apart, in a shallow pocket that lets bulky plugs sit close to the sockets.
+  sketch usb_pocket_plan on yz(left_out + 1.2 mm) { pocket = rect(105.6 mm, 18 mm, center: [-7.2 mm, 25.5 mm]) }
+  usb_pocket = cut(usb_pocket_plan, depth: 1.4 mm)
+  sketch usb_a_plan on yz(left_in + 0.2 mm) { ports = repeat(rect(15.5 mm, 8 mm, center: [0, 24.5 mm], corner: 0.8 mm), at: [[-37 mm, 0], [-13.5 mm, 0], [10 mm, 0], [33.5 mm, 0]]) }
+  usb_a_ports = cut(usb_a_plan, depth: 2.7 mm)
+  sketch usb_c_plan on xz(49.2 mm) { usb = slot(from: [-2.7 mm, 27.2 mm], to: [2.7 mm, 27.2 mm], width: 8 mm) }
+  usb_c_port = cut(usb_c_plan, depth: 2.6 mm)
+  sketch rj_plan on xz(-61.6 mm) { rj = rect(63.7 mm, 14 mm, center: [-3.25 mm, 27.6 mm]) }
+  rj_port = cut(rj_plan, depth: 3 mm)
+  // Side openings for the microSD card, the three buttons, and air.
+  sketch sd_plan on yz(half_out) { sd = rect(15 mm, 3.4 mm, center: [25.3 mm, 27.8 mm], corner: 0.8 mm) }
+  sd_slot = cut(sd_plan, depth: 2.6 mm)
+  sketch button_plan on yz(half_out) { buttons = repeat(rect(5 mm, 4 mm, center: [0, 27.3 mm], corner: 1 mm), at: [[-25 mm, 0], [-16.5 mm, 0], [-8 mm, 0]]) }
+  button_holes = cut(button_plan, depth: 2.6 mm)
+  sketch vent_plan on xz(49.2 mm) { vents = repeat(slot(from: [-15 mm, 16 mm], to: [-15 mm, 20 mm], width: 1.8 mm), at: row(from: [0, 0], to: [28 mm, 0], count: 8)) }
+  vents = cut(vent_plan, depth: 2.6 mm)
+  // Two short shelves carry the HAT between the USB sockets.
+  sketch shelf_plan on yz(left_in - 0.1 mm) { shelf = repeat(rect(6 mm, 1.3 mm, center: [0, 18.65 mm]), at: [[-1.75 mm, 0], [21.75 mm, 0]]) }
+  shelf_left = extrude(shelf_plan, 1.6 mm)
+  sketch corner_plan on xy(13 mm) { corners = rect(1.9 mm, 3 mm, center: [32.15 mm, 47.3 mm]) + rect(4 mm, 3 mm, center: [-25.5 mm, -45.4 mm]) }
+  hat_posts = extrude(corner_plan, 6.3 mm)
+  // Four screws from the back go through these posts and the HAT into the front cover. They hold everything together.
+  sketch post_plan on xy(13 mm) { screw_posts = rect(5.3 mm, 6.2 mm, center: [30.55 mm, 58.9 mm]) + rect(6 mm, 6.2 mm, center: [-38.2 mm, 58.9 mm]) + rect(4.5 mm, 4.8 mm, center: [30.95 mm, -44.6 mm]) + rect(6.2 mm, 6.4 mm, center: [-38.1 mm, -25.25 mm]) }
+  screw_posts = extrude(post_plan, 6.3 mm)
+  sketch base_plan on xy(13 mm) { bases = rect(5.9 mm, 6.8 mm, center: [30.25 mm, 58.7 mm]) + rect(6.7 mm, 6.8 mm, center: [-37.85 mm, 58.7 mm]) + rect(6 mm, 4.8 mm, center: [30.2 mm, -44.6 mm]) + rect(6 mm, 7 mm, center: [-38.2 mm, -25.25 mm]) }
+  screw_bases = extrude(base_plan, 3.6 mm)
+  sketch through_plan on xy(19.4 mm) { throughs = repeat(circle(d: 2.4 mm), at: [[30.8 mm, 58.8 mm], [-38.3 mm, 59 mm], [30.9 mm, -44.85 mm], [-38.3 mm, -25.25 mm]]) }
+  screw_throughs = cut(through_plan, depth: 8 mm)
+  sketch head_plan on xy(14.6 mm) { heads = repeat(circle(d: 4.4 mm), at: [[30.8 mm, 58.8 mm], [-38.3 mm, 59 mm], [30.9 mm, -44.85 mm], [-38.3 mm, -25.25 mm]]) }
+  screw_heads = cut(head_plan, depth: 3 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

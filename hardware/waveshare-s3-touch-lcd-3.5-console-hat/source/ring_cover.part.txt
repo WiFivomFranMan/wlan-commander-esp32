@@ -1,0 +1,15 @@
+partdown 3
+part "Cover over the magnet ring" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#d9743a"
+  made by print(walls: 4, infill: 100)
+  // Glue the ring into its pocket with epoxy first. Then glue this on over the whole face, with its six pegs in the door.
+  sketch plan on xy(3.1 mm) { cover = circle(d: 60 mm, center: [0, 11.85 mm]) - rect(22.6 mm, 5.85 mm, center: [-0.4 mm, -19.375 mm]) - rect(4.45 mm, 6.45 mm, center: [-12.075 mm, -19.075 mm]) }
+  cover = extrude(plan, 0.4 mm)
+  sketch peg_plan on xy(3.2 mm) { pegs = repeat(circle(d: 3 mm), at: [[19 mm, 11.85 mm], [9.5 mm, 28.3 mm], [-9.5 mm, 28.3 mm], [-19 mm, 11.85 mm], [-9.5 mm, -4.6 mm], [9.5 mm, -4.6 mm]]) }
+  pegs = extrude(peg_plan, 2.2 mm, down: true)
+  // Window for the soft foam, which sits sunk in the door.
+  sketch foam_plan on xy(3.6 mm) { window = rect(16.4 mm, 26.4 mm, center: [8 mm, 11.85 mm], corner: 0.3 mm) }
+  foam_window = cut(foam_plan, depth: 1 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

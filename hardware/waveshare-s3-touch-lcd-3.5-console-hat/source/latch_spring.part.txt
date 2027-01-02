@@ -1,0 +1,10 @@
+partdown 3
+part "Latch spring, stainless steel" {
+  material "304 stainless"
+  color "#aab0b6"
+  bought
+  // Drawn as a tube. 5 mm outside, 0.55 mm wire, 8 turns at most, about 10.8 mm long when free.
+  sketch plan on xy(3.65 mm) { coil = circle(d: 5 mm, center: [1.2 mm, -21.5 mm]) - circle(d: 3.9 mm, center: [1.2 mm, -21.5 mm]) }
+  coil = extrude(plan, 7.15 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

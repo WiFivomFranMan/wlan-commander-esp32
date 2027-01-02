@@ -1,0 +1,11 @@
+partdown 3
+part "Four M2 x 14 screws for plastic" {
+  material "304 stainless"
+  color "#aab0b6"
+  bought
+  sketch shank_plan on xy(14.5 mm) { shanks = repeat(circle(d: 1.66 mm), at: [[30.8 mm, 58.8 mm], [-38.3 mm, 59 mm], [30.9 mm, -44.85 mm], [-38.3 mm, -25.25 mm]]) }
+  shanks = extrude(shank_plan, 14.1 mm)
+  sketch head_plan on xy(12.6 mm) { heads = repeat(circle(d: 4 mm), at: [[30.8 mm, 58.8 mm], [-38.3 mm, 59 mm], [30.9 mm, -44.85 mm], [-38.3 mm, -25.25 mm]]) }
+  heads = extrude(head_plan, 1.95 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

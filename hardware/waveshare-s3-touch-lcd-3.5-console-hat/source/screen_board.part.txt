@@ -1,0 +1,47 @@
+partdown 3
+part "ESP32-S3 screen board" {
+  material "FR4" (density: 1850 kg/m3)
+  color "#1f5fa8"
+  bought
+  mass 33 g
+  // Board and spacer from the maker's STEP model.
+  sketch board_plan on xy(21.6 mm) { board = rect(54.52 mm, 78.02 mm, corner: 1.5 mm) }
+  board = extrude(board_plan, 1.6 mm)
+  sketch spacer_plan on xy(23.1 mm) { spacer = rect(54.5 mm, 78 mm) - rect(48 mm, 71 mm) }
+  spacer = extrude(spacer_plan, 1.85 mm)
+  let on_board = 21.65 mm
+  // USB-C socket, microSD socket, three buttons, plugs for battery and speaker, ribbon sockets.
+  sketch usb_plan on xz(40 mm) { usb = slot(from: [-2.87 mm, 20.03 mm], to: [2.87 mm, 20.03 mm], width: 3.2 mm) - slot(from: [-2.87 mm, 20.03 mm], to: [2.87 mm, 20.03 mm], width: 2.5 mm) }
+  usb = extrude(usb_plan, 7.6 mm, down: true)
+  sketch sd_plan on xy(on_board) { sd = rect(15 mm, 16.1 mm, center: [19.45 mm, 24.65 mm]) }
+  sd = extrude(sd_plan, 1.8 mm, down: true)
+  sketch small_plan on xy(on_board) {
+    switches = repeat(rect(3.3 mm, 4.55 mm, center: [24.85 mm, 0]), at: [[0, -25 mm], [0, -16.5 mm], [0, -8 mm]])
+    ribbon_1 = rect(19.1 mm, 6.5 mm, center: [10 mm, -12.75 mm])
+    ribbon_2 = rect(7.1 mm, 6.5 mm, center: [-11.75 mm, -7.75 mm])
+    ribbon_3 = rect(15 mm, 5.5 mm, center: [0, 16.25 mm])
+  }
+  small = extrude(small_plan, 1.9 mm, down: true)
+  sketch plug_plan on xy(on_board) { plugs = rect(5.2 mm, 7.65 mm, center: [-23.35 mm, -25.25 mm]) + rect(5.2 mm, 7.65 mm, center: [21.85 mm, -0.7 mm]) }
+  // rough: the small socket beside the battery one is for a clock backup battery.
+  sketch clock_plan on xy(on_board) { clock = rect(5 mm, 3.2 mm, center: [-23.4 mm, -31.7 mm]) }
+  clock = extrude(clock_plan, 3.2 mm, down: true)
+  color clock.end "#e6e2d6"
+  color clock.sides "#e6e2d6"
+  plugs = extrude(plug_plan, 3.4 mm, down: true)
+  // Four M2 posts, 48.5 x 72 apart, 4 tall.
+  sketch post_plan on xy(on_board) { posts = repeat(circle(d: 4 mm) - circle(d: 1.6 mm), at: grid(center: [0, 0], count: [2, 2], step: [48.5 mm, 72 mm])) }
+  posts = extrude(post_plan, 4.05 mm, down: true)
+  color usb.start "#c3c7cb"
+  color usb.end "#c3c7cb"
+  color usb.sides "#c3c7cb"
+  color sd.end "#c3c7cb"
+  color sd.sides "#c3c7cb"
+  color small.end "#e6e2d6"
+  color small.sides "#e6e2d6"
+  color plugs.end "#e6e2d6"
+  color plugs.sides "#e6e2d6"
+  color posts.end "#c9a227"
+  color posts.sides "#c9a227"
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

@@ -1,0 +1,45 @@
+partdown 3
+part "Front cover" {
+  material "Flame-retardant PETG" (density: 1270 kg/m3)
+  color "#4d5b68"
+  made by print(walls: 4, infill: 20)
+  let half_out = 35.4 mm
+  let rim_z = 33 mm
+  let top_z = 37.5 mm
+  sketch outside_plan on xy(rim_z) { outline = rect(78.8 mm, 113.4 mm, center: [-4 mm, 7.5 mm], corner: 4.5 mm) }
+  outside = extrude(outside_plan, top_z - rim_z)
+  front_bevel = chamfer(edges(outside.top, outside.sides), 1.2 mm)
+  sketch glass_plan on xy(top_z - 1.2 mm) { glass = rect(61.6 mm, 93.04 mm, corner: 6.3 mm) }
+  glass_pocket = cut(glass_plan, depth: 4 mm)
+  sketch view_plan on outside.top { view = rect(58 mm, 89.4 mm, corner: 4.5 mm) }
+  view_opening = cut(view_plan)
+  view_bevel = chamfer(edges(view_opening.walls, outside.top), 0.7 mm)
+  // Room over the RJ45 jacks.
+  sketch jack_plan on xy(rim_z + 1.6 mm) { jacks = rect(64 mm, 17.2 mm, center: [-3.25 mm, 55.8 mm]) }
+  jack_room = cut(jack_plan, depth: 2 mm)
+  // Recess for the screen rest.
+  sketch rest_plan on xy(rim_z + 1.95 mm) { rest = rect(76.6 mm, 95.2 mm, center: [-4 mm, -0.5 mm], corner: 3.3 mm) }
+  rest_room = cut(rest_plan, depth: 2.5 mm)
+  // Four bosses reach down to the HAT and clamp it to the case. M2 x 14 screws for plastic come up from the back.
+  sketch boss_plan on xy(21.05 mm) { bosses = repeat(circle(d: 4.8 mm), at: [[-38.3 mm, 59 mm], [-38.3 mm, -25.25 mm]]) + rect(4.1 mm, 5 mm, center: [30.8 mm, 59.1 mm], corner: 1.3 mm) }
+  bosses = extrude(boss_plan, 14.3 mm)
+  // This one is wide below the glass and slim beside it.
+  sketch wide_plan on xy(21.05 mm) { wide = rect(4.15 mm, 3.75 mm, center: [30.775 mm, -44.775 mm], corner: 1.3 mm) }
+  wide_boss = extrude(wide_plan, 10.8 mm)
+  sketch slim_plan on xy(31 mm) { slim = circle(d: 4 mm, center: [31.2 mm, -45.1 mm]) - rect(1 mm, 115 mm, center: [33.2 mm, 7 mm]) - rect(10 mm, 1 mm, center: [31 mm, -46.9 mm]) }
+  slim_boss = extrude(slim_plan, 4.35 mm)
+  sketch pilot_plan on xy(30 mm) { pilots = repeat(circle(d: 1.7 mm), at: [[30.8 mm, 58.8 mm], [-38.3 mm, 59 mm], [30.9 mm, -44.85 mm], [-38.3 mm, -25.25 mm]]) }
+  pilots = cut(pilot_plan, depth: 9 mm)
+  sketch words_plan on outside.top {
+    c1 = text("1", height: 4 mm, font: bold, at: [-26.95 mm, 54 mm], align: center)
+    c2 = text("2", height: 4 mm, font: bold, at: [-11.15 mm, 54 mm], align: center)
+    c3 = text("3", height: 4 mm, font: bold, at: [4.65 mm, 54 mm], align: center)
+    c4 = text("4", height: 4 mm, font: bold, at: [20.45 mm, 54 mm], align: center)
+    c5 = text("5", height: 4 mm, font: bold, at: [-35.5 mm, 31.5 mm], align: center)
+    c6 = text("6", height: 4 mm, font: bold, at: [-35.5 mm, 8 mm], align: center)
+    c7 = text("7", height: 4 mm, font: bold, at: [-35.5 mm, -15.5 mm], align: center)
+    c8 = text("8", height: 4 mm, font: bold, at: [-35.5 mm, -39 mm], align: center)
+  }
+  words = cut(words_plan, depth: 0.6 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

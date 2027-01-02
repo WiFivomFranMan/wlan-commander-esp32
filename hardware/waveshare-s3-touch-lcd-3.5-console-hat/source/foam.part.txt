@@ -1,0 +1,10 @@
+partdown 3
+part "Foam pad under the battery" {
+  material "Silicone rubber" (density: 600 kg/m3)
+  color "#5b6570"
+  bought
+  // Very soft foam, 1.5 thick when free. It sits in a pocket in the door, so the battery keeps its swelling room. It steadies the battery and loads the door outwards.
+  sketch pad_plan on xy(2.7 mm) { pad = rect(16 mm, 26 mm, center: [8 mm, 11.85 mm]) }
+  pad = extrude(pad_plan, 1.25 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}

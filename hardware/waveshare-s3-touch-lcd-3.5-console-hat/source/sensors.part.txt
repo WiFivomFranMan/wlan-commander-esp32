@@ -1,0 +1,10 @@
+partdown 3
+part "Battery temperature sensor and thermal breaker" {
+  material "Nylon" (density: 1800 kg/m3)
+  color "#d0342c"
+  bought
+  // rough: both press on the side of the battery through windows in the bay, with a soft thermal pad.
+  sketch plan on yz(-5.6 mm) { parts = rect(4 mm, 4 mm, center: [3.5 mm, 20.9 mm]) + rect(11.5 mm, 4 mm, center: [-7 mm, 20.9 mm]) }
+  bodies = extrude(plan, 2.5 mm)
+  frame o = place(origin: [0, 0, 0], z: [0, 0, 1], x: [1, 0, 0])
+}
